@@ -7,7 +7,9 @@ import pickle
 import re
 import time
 from datetime import timedelta
+from urllib.parse import urlsplit
 
+from PySide6.QtCore import QCoreApplication
 from curl_cffi.requests import exceptions
 
 from config import config
@@ -24,6 +26,38 @@ from tools.tool import ToolUtil
 from .error import ClassifyRequestError
 from .server import handler, Task, Server
 from curl_cffi import requests as requests2, CurlInfo
+
+
+def _LogApiResponseError(task, reason):
+    try:
+        host = urlsplit(task.req.url).hostname or ""
+    except ValueError:
+        host = ""
+    # Log.Warn may attach the active exception before logging is initialized.
+    Log.logger.warning("%s: request=%s, host=%s, code=%s",
+                       reason, type(task.req).__name__, host, task.res.code)
+
+
+def _HandleApiServerError(task, data):
+    code = task.res.code
+    if not 500 <= code < 600:
+        return False
+    task.status = data["st"] = Status.Error
+    data["errorMsg"] = QCoreApplication.translate(
+        "ApiResponse", "服务器暂时无法处理请求（HTTP {code}），请稍后重试").format(code=code)
+    _LogApiResponseError(task, "HTTP server error")
+    return True
+
+
+def _SetApiParseError(task, data):
+    data["st"] = Status.ParseError
+    if 200 <= task.res.code < 300:
+        task.status = Status.ParseError
+        data["errorMsg"] = QCoreApplication.translate("ApiResponse", "服务器响应格式异常")
+        data.pop("message", None)
+    else:
+        data["errorMsg"] = task.res.GetText()
+    _LogApiResponseError(task, "Invalid API response")
 
 
 @handler(req.CheckUpdateReq)
@@ -244,7 +278,7 @@ class LoginReq2Handler(object):
     def __call__(self, task: Task):
         data = {"st": task.status}
         try:
-            if task.status != Status.Ok:
+            if task.status != Status.Ok or _HandleApiServerError(task, data):
                 return
             v = json.loads(task.res.raw.content)
             code = v.get("code")
@@ -252,7 +286,7 @@ class LoginReq2Handler(object):
             data["message"] = v.get("message", "")
             if code != 200:
                 data["st"] = Status.Error
-                Log.Warn("登陆失败！！！, code:{}, text:{}".format(str(task.res.code), task.res.GetText()))
+                _LogApiResponseError(task, "Login rejected")
                 return
             user = ToolUtil.ParseLogin2(task.req.ParseData(v.get("data")))
 
@@ -270,16 +304,12 @@ class LoginReq2Handler(object):
             # config.ipm5 = ipm5 if ipm5 else config.ipm5
             # config.AVS = AVS if AVS else config.AVS
             # config.shunt = shunt if shunt else config.shunt
-            Log.Info("Login suc, user_id:{}, cookie_keys:{}".format(user.uid, list(cookie_dict.keys())))
             st = Status.Ok
             user.cookie = cookie_dict
             data["st"] = st
             data["user"] = user
-        except Exception as es:
-            data["st"] = Status.ParseError
-            data['errorMsg'] = task.res.GetText()
-            Log.Warn("登陆失败！！！, code:{}, text:{}".format(str(task.res.code), task.res.GetText()))
-            Log.Error(es)
+        except Exception:
+            _SetApiParseError(task, data)
         finally:
 
             if task.backParam:
@@ -311,7 +341,7 @@ class GetIndexInfoReq2Handler(object):
     def __call__(self, task: Task):
         data = {"st": task.status}
         try:
-            if task.status != Status.Ok:
+            if task.status != Status.Ok or _HandleApiServerError(task, data):
                 return
             v = json.loads(task.res.raw.content)
             code = v.get("code")
@@ -320,18 +350,12 @@ class GetIndexInfoReq2Handler(object):
             if code != 200:
                 data["st"] = Status.Error
                 return
-            cookies = task.res.raw.cookies
-            cookie_keys = list(cookies.keys()) if hasattr(cookies, "keys") else []
-            Log.Info("latest suc, cookie_keys:{}".format(cookie_keys))
             infos = ToolUtil.ParseIndex2(task.req.ParseData(v.get("data")))
 
             data["st"] = Status.Ok
             data["infos"] = infos
-        except Exception as es:
-            data["st"] = Status.ParseError
-            data["errorMsg"] = task.res.GetText()
-            Log.Warn("url:{}, data:{}".format(task.req.url, task.res.GetText()))
-            Log.Error(es)
+        except Exception:
+            _SetApiParseError(task, data)
         finally:
             if task.backParam:
                 TaskBase.taskObj.taskBack.emit(task.backParam, pickle.dumps(data))
@@ -342,7 +366,7 @@ class GetLatestInfoReq2Handler(object):
     def __call__(self, task: Task):
         data = {"st": task.status}
         try:
-            if task.status != Status.Ok:
+            if task.status != Status.Ok or _HandleApiServerError(task, data):
                 return
             v = json.loads(task.res.raw.content)
             code = v.get("code")
@@ -355,11 +379,8 @@ class GetLatestInfoReq2Handler(object):
             bookInfo = ToolUtil.ParseLatest2(task.req.ParseData(v.get("data")))
             data["st"] = Status.Ok
             data["bookList"] = bookInfo
-        except Exception as es:
-            data["st"] = Status.ParseError
-            data["errorMsg"] = task.res.GetText()
-            Log.Warn("url:{}, data:{}".format(task.req.url, task.res.GetText()))
-            Log.Error(es)
+        except Exception:
+            _SetApiParseError(task, data)
         finally:
             if task.backParam:
                 TaskBase.taskObj.taskBack.emit(task.backParam, pickle.dumps(data))
@@ -370,7 +391,7 @@ class GetFavoritesReq2Handler(object):
     def __call__(self, task: Task):
         data = {"st": task.status}
         try:
-            if task.status != Status.Ok:
+            if task.status != Status.Ok or _HandleApiServerError(task, data):
                 return
             v = json.loads(task.res.raw.content)
             code = v.get("code")
@@ -382,11 +403,8 @@ class GetFavoritesReq2Handler(object):
             f = ToolUtil.ParseFavoritesReq2(task.req.ParseData(v.get("data")))
             data["st"] = Status.Ok
             data["favorite"] = f
-        except Exception as es:
-            data["st"] = Status.ParseError
-            data["errorMsg"] = task.res.GetText()
-            Log.Warn("url:{}, data:{}".format(task.req.url, task.res.GetText()))
-            Log.Error(es)
+        except Exception:
+            _SetApiParseError(task, data)
         finally:
             if task.backParam:
                 TaskBase.taskObj.taskBack.emit(task.backParam, pickle.dumps(data))
@@ -400,7 +418,7 @@ class ParseMsgReq2Handler(object):
     def __call__(self, task: Task):
         data = {"st": task.status}
         try:
-            if task.status != Status.Ok:
+            if task.status != Status.Ok or _HandleApiServerError(task, data):
                 return
             v = json.loads(task.res.raw.content)
             code = v.get("code")
@@ -412,11 +430,8 @@ class ParseMsgReq2Handler(object):
             st, msg = ToolUtil.ParseMsgReq2(task.req.ParseData(v.get("data")))
             data["st"] = st
             data["message"] = msg
-        except Exception as es:
-            data["st"] = Status.ParseError
-            data["errorMsg"] = task.res.GetText()
-            Log.Warn("url:{}, data:{}".format(task.req.url, task.res.GetText()))
-            Log.Error(es)
+        except Exception:
+            _SetApiParseError(task, data)
         finally:
             if task.backParam:
                 TaskBase.taskObj.taskBack.emit(task.backParam, pickle.dumps(data))
@@ -485,7 +500,7 @@ class GetSearchReq2Handler(object):
     def __call__(self, task: Task):
         data = {"st": task.status}
         try:
-            if task.status != Status.Ok:
+            if task.status != Status.Ok or _HandleApiServerError(task, data):
                 return
             v = json.loads(task.res.raw.content)
             code = v.get("code")
@@ -499,11 +514,8 @@ class GetSearchReq2Handler(object):
             data["st"] = Status.Ok
             data["total"] = total
             data["bookList"] = bookList
-        except Exception as es:
-            data["st"] = Status.ParseError
-            data["errorMsg"] = task.res.GetText()
-            Log.Warn("url:{}, data:{}".format(task.req.url, task.res.GetText()))
-            Log.Error(es)
+        except Exception:
+            _SetApiParseError(task, data)
         finally:
             if task.backParam:
                 TaskBase.taskObj.taskBack.emit(task.backParam, pickle.dumps(data))
@@ -612,13 +624,12 @@ class GetBookInfoReq2Handler(object):
     def __call__(self, task):
         data = {"st": task.status}
         try:
-            if task.status != Status.Ok:
+            if task.status != Status.Ok or _HandleApiServerError(task, data):
                 return
             if task.res.raw.status_code != 200:
                 data["st"] = Status.Error
-                msg = task.res.GetText()
-                data["message"] = msg
-                Log.Warn("GetBookInfoReq2 error, book_id={}, code={}, msg={}".format(task.req.bookId, task.res.raw.status_code, msg))
+                data["message"] = task.res.GetText()
+                _LogApiResponseError(task, "Book request rejected")
                 return
             v = json.loads(task.res.raw.content)
             code = v.get("code")
@@ -633,11 +644,8 @@ class GetBookInfoReq2Handler(object):
             data["st"] = Status.Ok
             data["isFavorite"] = isFavorite
             data["bookInfo"] = info
-        except Exception as es:
-            data["st"] = Status.ParseError
-            data["errorMsg"] = task.res.GetText()
-            Log.Warn("url:{}, data:{}".format(task.req.url, task.res.GetText()))
-            Log.Error(es)
+        except Exception:
+            _SetApiParseError(task, data)
         finally:
             if task.backParam:
                 TaskBase.taskObj.taskBack.emit(task.backParam, pickle.dumps(data))
@@ -730,7 +738,7 @@ class GetCommentReq2Handler(object):
     def __call__(self, task):
         data = {"st": task.status}
         try:
-            if task.status != Status.Ok:
+            if task.status != Status.Ok or _HandleApiServerError(task, data):
                 return
             v = json.loads(task.res.raw.content)
             code = v.get("code")
@@ -745,11 +753,8 @@ class GetCommentReq2Handler(object):
             data["st"] = Status.Ok
             data["commentList"] = commentList
             data["total"] = total
-        except Exception as es:
-            data["st"] = Status.ParseError
-            data["errorMsg"] = task.res.GetText()
-            Log.Warn("url:{}, data:{}".format(task.req.url, task.res.GetText()))
-            Log.Error(es)
+        except Exception:
+            _SetApiParseError(task, data)
         finally:
             if task.backParam:
                 TaskBase.taskObj.taskBack.emit(task.backParam, pickle.dumps(data))
@@ -903,8 +908,9 @@ class GetHotTagsReq2Handler(object):
 class GetReqRawDataHandler(object):
     def __call__(self, task):
         data = {"st": task.status}
+        isDaily = isinstance(task.req, req.GetDailyReq2)
         try:
-            if task.status != Status.Ok:
+            if task.status != Status.Ok or (isDaily and _HandleApiServerError(task, data)):
                 return
             v = json.loads(task.res.raw.content)
             code = v.get("code")
@@ -921,10 +927,13 @@ class GetReqRawDataHandler(object):
             data["st"] = Status.Ok
             data["data"] = data2
         except Exception as es:
-            data["st"] = Status.ParseError
-            data["errorMsg"] = task.res.GetText()
-            Log.Warn("url:{}, data:{}".format(task.req.url, task.res.GetText()))
-            Log.Error(es)
+            if isDaily:
+                _SetApiParseError(task, data)
+            else:
+                data["st"] = Status.ParseError
+                data["errorMsg"] = task.res.GetText()
+                Log.Warn("url:{}, data:{}".format(task.req.url, task.res.GetText()))
+                Log.Error(es)
         finally:
             if task.backParam:
                 TaskBase.taskObj.taskBack.emit(task.backParam, pickle.dumps(data))
