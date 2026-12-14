@@ -56,6 +56,9 @@ class MainView(Main, QtTaskBase):
         self.navigationWidget.SetCollapsed(False, animate=False)
         self.navigationWidget.helpButton.click()
         self.subStackWidget.setCurrentIndex(self.subStackWidget.indexOf(self.helpView))
+        from view.user.author_update_view import AuthorUpdateView
+        self.authorUpdateView = AuthorUpdateView()
+        self.subStackWidget.addWidget(self.authorUpdateView)
         self.__initWidget()
 
         # 窗口切换相关
@@ -152,6 +155,7 @@ class MainView(Main, QtTaskBase):
         self.navigationWidget.settingButton.clicked.connect(partial(self.SwitchWidgetByIndex, self.subStackWidget.indexOf(self.settingView)))
         self.navigationWidget.searchButton.clicked.connect(partial(self.SwitchWidgetAndClear, self.subStackWidget.indexOf(self.searchView)))
         self.navigationWidget.collectButton.clicked.connect(partial(self.SwitchWidgetAndClear, self.subStackWidget.indexOf(self.favoriteView)))
+        self.navigationWidget.authorUpdateButton.clicked.connect(partial(self.SwitchWidgetAndClear, self.subStackWidget.indexOf(self.authorUpdateView)))
         self.navigationWidget.helpButton.clicked.connect(partial(self.SwitchWidgetByIndex, self.subStackWidget.indexOf(self.helpView)))
         self.navigationWidget.commentButton.clicked.connect(partial(self.SwitchWidgetAndClear, self.subStackWidget.indexOf(self.allCommentView)))
         self.navigationWidget.waifu2xButton.clicked.connect(partial(self.SwitchWidgetAndClear, self.subStackWidget.indexOf(self.waifu2xToolView)))
@@ -203,6 +207,7 @@ class MainView(Main, QtTaskBase):
         #user folder
         self.favoriteView.retranslateUi(self.favoriteView)
         self.localFavoriteView.retranslateUi(self.localFavoriteView)
+        self.authorUpdateView.retranslateUi(self.authorUpdateView)
         self.localReadView.retranslateUi(self.localReadView)
         self.localReadAllView.retranslateUi(self.localReadAllView)
         self.localReadEpsView.retranslateUi(self.localReadEpsView)
