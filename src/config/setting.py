@@ -253,6 +253,7 @@ class Setting:
     # IpbPassHash = SettingValue("Other", "", False)
     # Igneous = SettingValue("Other", "", False)
     IsSkipPic = SettingValue("Other", 0, False)
+    AuthorUpdateLastTick = SettingValue("Other", 0, False)   # 作者更新页上次检查完成的时间
 
     @staticmethod
     def GetThemeColor():
