@@ -41,6 +41,14 @@ class BookInfoView(QtWidgets.QWidget, Ui_BookInfo, QtTaskBase):
         self._rawCoverPixmap = None
         self.isFavorite = False
         self.isLike = False
+        # 统计总页数（多章本子要逐章查询图片数）
+        self._pageCountGen = 0
+        self._pageCountQueue = []
+        self._pageCountInflight = 0
+        self._pageCountDone = 0
+        self._pageCountTotal = 0
+        self._pageCountSum = 0
+        self._pageCountFail = 0
 
         self.picture.installEventFilter(self)
         self.picture.setCursor(Qt.PointingHandCursor)
@@ -359,11 +367,8 @@ class BookInfoView(QtWidgets.QWidget, Ui_BookInfo, QtTaskBase):
             if info.related_list:
                 self.commandLinkButton.setVisible(True)
 
-            title = info.baseInfo.title
-
-            if info.pageInfo.pages:
-                title += "<font color={}>{}</font>".format(QtOwner().GetThemeColor(), "(" + str(info.pageInfo.pages) + "P)")
-            self.title.setText(title)
+            self.UpdateTitlePages()
+            self.StartCountPages(info)
             font = QFont()
             font.setPointSize(12)
             font.setBold(True)
@@ -426,6 +431,71 @@ class BookInfoView(QtWidgets.QWidget, Ui_BookInfo, QtTaskBase):
         #     QtOwner().ShowError(Str.GetStr(st))
 
         return
+
+    PAGE_COUNT_CONCURRENT = 3
+
+    def UpdateTitlePages(self, extra=""):
+        info = BookMgr().GetBook(self.bookId)
+        if not info:
+            return
+        title = info.baseInfo.title
+        color = QtOwner().GetThemeColor()
+        if info.pageInfo.pages:
+            title += "<font color={}>{}</font>".format(color, "(" + str(info.pageInfo.pages) + "P)")
+        elif extra:
+            title += "<font color={}>{}</font>".format(color, "(" + extra + ")")
+        self.title.setText(title)
+
+    def StartCountPages(self, info):
+        """多章本子：逐章请求图片列表并累加，得到整本总页数（已算过的直接用缓存）。"""
+        self._pageCountGen += 1
+        self._pageCountQueue = []
+        self._pageCountInflight = 0
+        if info.pageInfo.pages or QtOwner().isOfflineModel:
+            return
+        eps = [(index, info.pageInfo.epsInfo[index].epsId) for index in sorted(info.pageInfo.epsInfo.keys())]
+        eps = [(index, epsId) for index, epsId in eps if epsId]
+        if not eps:
+            return
+        self._pageCountQueue = eps
+        self._pageCountTotal = len(eps)
+        self._pageCountDone = 0
+        self._pageCountSum = 0
+        self._pageCountFail = 0
+        self._PumpCountPages()
+
+    def _PumpCountPages(self):
+        while self._pageCountQueue and self._pageCountInflight < self.PAGE_COUNT_CONCURRENT:
+            index, epsId = self._pageCountQueue.pop(0)
+            self._pageCountInflight += 1
+            self.AddHttpTask(req.ReadBookInfoReq2(self.bookId, epsId, index), self._CountPagesBack,
+                             (self._pageCountGen, self.bookId))
+        if self._pageCountTotal > 1:
+            self.UpdateTitlePages(QtCore.QCoreApplication.translate("BookInfo", "统计页数 {}/{}", None).format(self._pageCountDone, self._pageCountTotal))
+
+    def _CountPagesBack(self, raw, v):
+        gen, bookId = v
+        if gen != self._pageCountGen or bookId != self.bookId:
+            return
+        self._pageCountInflight -= 1
+        self._pageCountDone += 1
+        epsInfo = raw.get("epsInfo")
+        if raw.get("st") == Status.Ok and epsInfo:
+            self._pageCountSum += epsInfo.pages
+        else:
+            self._pageCountFail += 1
+        if self._pageCountDone < self._pageCountTotal:
+            self._PumpCountPages()
+            return
+        info = BookMgr().GetBook(self.bookId)
+        if info and not self._pageCountFail and self._pageCountSum:
+            info.pageInfo.pages = self._pageCountSum
+            self.UpdateTitlePages()
+        elif self._pageCountSum:
+            # 有章节失败：显示已统计到的下限
+            self.UpdateTitlePages("≥{}P".format(self._pageCountSum))
+        else:
+            self.UpdateTitlePages()
 
     def UpdateBuyButtong(self, info):
         self.buyButton.setVisible(False)

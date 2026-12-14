@@ -1000,6 +1000,10 @@ class ToolUtil(object):
             epsInfo.epsUrl = "/photo/{}".format(bookId)
             epsInfo.epsId = bookId
             b.pageInfo.epsInfo[0] = epsInfo
+            # 单章本子：详情里直接带了图片列表，图片数就是总页数
+            images = raw.get("images")
+            if isinstance(images, list) and images:
+                b.pageInfo.pages = len(images)
         return b, isFavorite
 
     @staticmethod
