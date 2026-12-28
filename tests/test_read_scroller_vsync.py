@@ -653,6 +653,354 @@ class ReadScrollerVsyncTests(unittest.TestCase):
         self.assertEqual(len(drawn_rects), 1)
         self.assertAlmostEqual(drawn_rects[0].y(), view._soft_sub_offset[1], places=6)
 
+    def test_dwm_pacer_overwrites_coalesced_timestamp_and_skips_stale_restart(self):
+        from component.scroll.vsync_pacer import VsyncTicker
+
+        pacer = DwmVsyncPacer()
+        pacer._available = True
+        self.addCleanup(pacer.Shutdown)
+
+        # Simulate GUI busy across 3 VBlanks (8.33, 16.67, 25.00 ms): _pendingTickNs must update to latest
+        dts = []
+        ticker = VsyncTicker(dts.append)
+        ticker._active = True
+        ticker._usingVsync = True
+        ticker._lastNs = 0
+
+        pacer._subscribers[id(ticker)] = lambda t=ticker: t
+        base = 1_000_000_000
+        step = int(round(1_000_000_000 / 120.0))
+
+        with patch.object(ticker, "_GetRefreshRate", return_value=120.0):
+            # Tick 0 dispatched immediately
+            pacer._pending = True
+            pacer._pendingTickNs = base
+            pacer._DispatchTick()
+
+            # Simulate 3 VBlanks arriving while _pending is still True (GUI blocked)
+            for k in (1, 2, 3):
+                tick_ns = base + k * step
+                with pacer._lock:
+                    pacer._pendingTickNs = tick_ns
+                    if pacer._pending:
+                        pacer._coalescedTicks += 1
+                        pacer._totalCoalescedTicks += 1
+                    else:
+                        pacer._pending = True
+            pacer._DispatchTick()
+            self.assertEqual(pacer._lastCoalescedTicks, 2)
+
+            # Next tick at 4 * step (33.33ms)
+            pacer._pending = True
+            pacer._pendingTickNs = base + 4 * step
+            pacer._DispatchTick()
+
+        period = 1.0 / 120.0
+        self.assertAlmostEqual(dts[0], period, places=5)
+        self.assertAlmostEqual(dts[1], 3.0 * period, places=5)
+        self.assertAlmostEqual(dts[2], period, places=5)
+
+        # Restarted ticker ignores stale tick produced before start()
+        dts2 = []
+        t2 = VsyncTicker(dts2.append)
+        t2._active = True
+        t2._usingVsync = True
+        t2._lastNs = 0
+        t2._startNs = base + 10 * step
+        with patch.object(t2, "_GetRefreshRate", return_value=120.0):
+            t2._OnVsyncTick(base + 5 * step)  # stale pre-start tick
+            self.assertEqual(dts2, [])
+            t2._OnVsyncTick(base + 11 * step)
+            self.assertEqual(len(dts2), 1)
+
+    def test_vsync_ticker_residual_snapping_and_mismatch_unlock(self):
+        from component.scroll.vsync_pacer import VsyncTicker
+
+        for nominal_hz, interval_ms, expected_ms in (
+            (120.0, 10.00, 1000.0),
+            (120.0, 10.50, 1050.0),
+            (144.0, 1000.0 / 120.0, 100000.0 / 120.0),
+            (120.0, 9.20, 920.0),
+        ):
+            dts = []
+            ticker = VsyncTicker(dts.append)
+            ticker._active = True
+            ticker._usingVsync = True
+            base = 10_000_000_000
+            ticker._lastNs = base
+            with patch.object(ticker, "_GetRefreshRate", return_value=nominal_hz):
+                for i in range(1, 101):
+                    ticker._OnVsyncTick(base + int(round(i * interval_ms * 1_000_000)))
+            total_ms = sum(dts) * 1000.0
+            self.assertAlmostEqual(
+                total_ms,
+                expected_ms,
+                delta=1.0,
+                msg=f"hz={nominal_hz} interval={interval_ms}: got {total_ms}ms vs {expected_ms}ms",
+            )
+
+    def test_dwm_pacer_isolates_callback_exceptions_and_updates_timer_interval(self):
+        from component.scroll.vsync_pacer import VsyncTicker
+
+        pacer = DwmVsyncPacer()
+        pacer._available = True
+        self.addCleanup(pacer.Shutdown)
+
+        fail_mode = {"kind": "runtime"}
+        first_calls = []
+        second_calls = []
+
+        def _first_cb(dt):
+            first_calls.append(dt)
+            if fail_mode["kind"] == "runtime":
+                raise RuntimeError("transient callback runtime error")
+            if fail_mode["kind"] == "value":
+                raise ValueError("transient callback value error")
+
+        t1 = VsyncTicker(_first_cb)
+        t2 = VsyncTicker(second_calls.append)
+        t1._active = t1._usingVsync = True
+        t2._active = t2._usingVsync = True
+        pacer._subscribers[id(t1)] = lambda t=t1: t
+        pacer._subscribers[id(t2)] = lambda t=t2: t
+
+        base = 5_000_000_000
+        step = 8_333_333
+        logged_errors = []
+        with patch.object(t1, "_GetRefreshRate", return_value=120.0), \
+             patch.object(t2, "_GetRefreshRate", return_value=120.0), \
+             patch("tools.log.Log.Error", side_effect=logged_errors.append):
+            pacer._pending = True
+            pacer._pendingTickNs = base
+            pacer._DispatchTick()
+            self.assertEqual(len(second_calls), 1)
+            self.assertIn(id(t1), pacer._subscribers)
+
+            fail_mode["kind"] = "value"
+            pacer._pending = True
+            pacer._pendingTickNs = base + step
+            pacer._DispatchTick()
+            self.assertEqual(len(second_calls), 2)
+            self.assertIn(id(t1), pacer._subscribers)
+
+            # Live subscriber recovers once error stops
+            fail_mode["kind"] = None
+            pacer._pending = True
+            pacer._pendingTickNs = base + 2 * step
+            pacer._DispatchTick()
+            self.assertEqual(len(first_calls), 3)
+            self.assertEqual(len(second_calls), 3)
+        self.assertEqual(len(logged_errors), 2)
+
+        # Fallback timer adapts interval dynamically when screen refresh rate changes
+        hz_box = {"hz": 60.0}
+        t3 = VsyncTicker(lambda _dt: None)
+        t3._active = True
+        t3._usingVsync = False
+        t3._clock.start()
+        with patch.object(t3, "_GetRefreshRate", side_effect=lambda: hz_box["hz"]):
+            t3._UpdateTimerInterval()
+            self.assertEqual(t3._timer.interval(), 17)
+            hz_box["hz"] = 144.0
+            t3._OnTimerTick()
+            self.assertEqual(t3._timer.interval(), 7)
+        t3.stop()
+
+    def test_trackpad_pixel_scroll_and_drag_avoid_fractional_dpi_drift(self):
+        class _FakeBar:
+            def __init__(self, hi=3200):
+                self._val = 0
+                self._min = 0
+                self._max = hi
+
+            def minimum(self):
+                return self._min
+
+            def maximum(self):
+                return self._max
+
+            def value(self):
+                return self._val
+
+            def setValue(self, v):
+                self._val = max(self._min, min(self._max, int(v)))
+
+        class _DummyVp:
+            def update(self):
+                pass
+
+        for dpr in (1.0, 1.25, 1.5, 1.75):
+            class _View(QObject):
+                autoScrollChanged = Signal(bool)
+
+                def __init__(self, d=dpr):
+                    super().__init__()
+                    self._opengl = False
+                    self._mode = ReadMode.UpDown
+                    self._total = 4000.0
+                    self._sub = 0.0
+                    self._sub_applied = 0.0
+                    self._soft_sub_offset = (0.0, 0.0)
+                    self._bar_obj = _FakeBar()
+                    self._vp = _DummyVp()
+                    self._dpr = d
+
+                def _viewport_len(self):
+                    return 800.0
+
+                def _bar(self):
+                    return self._bar_obj
+
+                def verticalScrollBar(self):
+                    return self._bar_obj
+
+                def horizontalScrollBar(self):
+                    return self._bar_obj
+
+                def viewport(self):
+                    return self._vp
+
+                def devicePixelRatioF(self):
+                    return self._dpr
+
+                def _pan_cross(self, dx, dy):
+                    pass
+
+                def _snap_rest(self):
+                    pass
+
+                def _s_to_bar(self, s):
+                    return ReadNewGraphics._s_to_bar(self, s)
+
+                def _scroll_min_s(self):
+                    return ReadNewGraphics._scroll_min_s(self)
+
+                def _set_scroll_min_s(self, s, snap=False):
+                    return ReadNewGraphics._set_scroll_min_s(self, s, snap=snap)
+
+            view = _View()
+            scroller = ReadNewScroller(view)
+            # 120 small 1px trackpad steps forward, then 120 steps back
+            for _ in range(120):
+                scroller.scroll_pixel(1.0)
+            self.assertAlmostEqual(view._scroll_min_s(), 120.0, delta=1.0 / dpr)
+            for _ in range(120):
+                scroller.scroll_pixel(-1.0)
+            self.assertAlmostEqual(view._scroll_min_s(), 0.0, delta=1.0 / dpr)
+
+            # Same round-trip via mouse drag
+            scroller.begin_drag()
+            y = 500.0
+            scroller.drag_move(QPointF(100.0, y))
+            for _ in range(120):
+                y -= 1.0
+                scroller.drag_move(QPointF(100.0, y))
+            self.assertAlmostEqual(view._scroll_min_s(), 120.0, delta=1.0 / dpr)
+            for _ in range(120):
+                y += 1.0
+                scroller.drag_move(QPointF(100.0, y))
+            self.assertAlmostEqual(view._scroll_min_s(), 0.0, delta=1.0 / dpr)
+            scroller.stop()
+
+    def _make_standalone_reader_view(self, item_count=8, w=600, h=420):
+        view = ReadNewGraphics()
+        self.addCleanup(view.close)
+        view._download_around_current = lambda: None
+        view._waifu2x_around_current = lambda: None
+        view._decode_visible = lambda vis=None: None
+        try:
+            view.indexChanged.disconnect(view.after_index_change)
+        except Exception:
+            pass
+        view.after_index_change = lambda idx: None
+        view._mode = ReadMode.UpDown
+        view._first_show = False
+        view.resize(w, h)
+        view.show()
+        view._update_cross()
+        view._items = [ReadNewGraphicsItem(i) for i in range(item_count)]
+        for it in view._items:
+            it._def_aspect = 1.5
+            view._scene.addItem(it)
+        view._relayout_all()
+        return view
+
+    def test_auto_scroll_relayout_syncs_position_without_jump_back(self):
+        view = self._make_standalone_reader_view(item_count=8, w=600, h=420)
+        view._set_scroll_min_s(1600.0)
+        view._scroller.start_auto(20.0)
+        self.assertTrue(view._scroller.is_auto_scrolling())
+
+        view.resize(800, 420)
+        view._update_cross()
+        view._relayout_keep_anchor()
+        pos_after_relayout = view._scroll_min_s()
+        self.assertGreater(pos_after_relayout, 1900.0)
+
+        view._scroller._auto_tick(1.0 / 120.0)
+        pos_next = view._scroll_min_s()
+        self.assertGreaterEqual(pos_next, pos_after_relayout - 1.0)
+        self.assertAlmostEqual(pos_next, pos_after_relayout + 20.0 / 120.0, delta=1.5)
+        view._scroller.stop()
+
+    def test_index_updates_on_small_crossing_and_stale_drag_does_not_fling(self):
+        # 1) Page index refreshes even on <16px scroll crossing image boundary
+        view = self._make_standalone_reader_view(item_count=4, w=600, h=420)
+
+        emitted = []
+        view.indexChanged.connect(emitted.append)
+        boundary = view._items[1]._s
+        view._set_scroll_min_s(boundary - 5.0)
+        view._load_visible()
+        self.assertEqual(view._cur_idx, 0)
+
+        # Advance only 10px (<16px throttle) across item 0 -> item 1 boundary
+        view._set_scroll_min_s(boundary + 5.0)
+        self.assertEqual(view._cur_idx, 1)
+        self.assertIn(1, emitted)
+
+        # 2) Stale drag samples after stationary pause must NOT launch kinetic flick
+        fake = _FakeStripView()
+        scroller = ReadNewScroller(fake)
+        scroller._kclock.start()
+        scroller._samples = [(0, 0.0), (50, 100.0)]  # fast 2 px/ms drag
+        with patch.object(scroller._kclock, "elapsed", return_value=450):
+            scroller.end_drag()
+        self.assertFalse(scroller._kinetic.isActive())
+
+        # 3) Reverse wheel input cancels remaining old-direction momentum
+        scroller2 = ReadNewScroller(_FakeStripView())
+        scroller2._wheel_ticker._active = True
+        scroller2._anim_pos = 100.0
+        scroller2._target_s = 360.0
+        scroller2.scroll_by(-120.0)
+        self.assertEqual(scroller2._target_s, 0.0)
+        scroller2.stop()
+
+    def test_offscreen_spinner_does_not_keep_vsync_ticker_active(self):
+        view = self._make_standalone_reader_view(item_count=6, w=600, h=420)
+        view._set_scroll_min_s(0.0)
+
+        # Only item 5 (far off-screen) has an active indeterminate download
+        view._items[5]._reply = object()
+        view._items[5]._progress = None
+        view._sync_spin_timer()
+        self.assertFalse(view._spin_timer.isActive())
+
+        # Even if started manually, _on_spin stops it immediately while off-screen
+        view._spin_timer.start()
+        view._on_spin(1.0 / 120.0)
+        self.assertFalse(view._spin_timer.isActive())
+
+        # Once item 0 (visible) is downloading, _sync_spin_timer starts and keeps it active
+        view._items[0]._reply = object()
+        view._items[0]._progress = None
+        view._sync_spin_timer()
+        self.assertTrue(view._spin_timer.isActive())
+        view._on_spin(1.0 / 120.0)
+        self.assertTrue(view._spin_timer.isActive())
+        view._spin_timer.stop()
+
 
 if __name__ == "__main__":
     unittest.main()
