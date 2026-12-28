@@ -17,7 +17,6 @@ from server import req, GlobalConfig
 from server.server import Server
 from task.qt_task import QtTaskBase
 from task.task_cache import TaskCache
-from task.task_multi import TaskMulti
 from task.task_qimage import TaskQImage
 from task.task_waifu2x import TaskWaifu2x
 from tools.log import Log
@@ -233,16 +232,12 @@ class MainView(Main, QtTaskBase):
         Server().Init()
         if config.CanWaifu2x:
             from sr_vulkan import sr_vulkan as sr
+            from tools.sr_models import SrModelManager
             stat = sr.init()
             if os.environ.get("PYCHARM_HOSTED") == "1":
                 sr.setDebug(True)
             if stat < 0:
                 pass
-                # QtOwner().ShowMsg(self.tr("未发现支持VULKAN的GPU, Waiuf2x当前为CPU模式, " + ", code:{}".format(str(stat))))
-                # CPU 模式，暂时不开放看图下的转换
-                # config.IsOpenWaifu = 0
-                # self.settingForm.checkBox.setEnabled(False)
-                # self.qtReadImg.frame.qtTool.checkBox.setEnabled(False)
 
             IsCanUse = True
             gpuInfo = sr.getGpuInfo()
@@ -251,13 +246,12 @@ class MainView(Main, QtTaskBase):
             if not gpuInfo:
                 gpuInfo = []
             self.settingView.SetGpuInfos(gpuInfo, cpuNum)
-            if Setting.ProcThreadNum.GetIndexV()> 0:
+            _, effectiveModelPath = SrModelManager.ApplyModelPath()
+            if Setting.ProcThreadNum.GetIndexV() > 0:
                 procNum = max(1, Setting.ProcThreadNum.GetIndexV())
                 encodeThread = max(1, Setting.ProcThreadNum.GetIndexV())
                 decodeThread = max(1, Setting.ProcThreadNum.GetIndexV())
                 sr.setThreadNum(decodeThread, encodeThread, procNum)
-            # if not gpuInfo or (gpuInfo and config.Encode < 0) or (gpuInfo and config.Encode >= len(gpuInfo)):
-            #     config.Encode = 0
 
             sts = sr.initSet(config.Encode, config.UseCpuNum)
             TaskWaifu2x().Start()
@@ -265,8 +259,12 @@ class MainView(Main, QtTaskBase):
             version = sr.getVersion()
             config.Waifu2xVersion = version
             self.helpView.waifu2x.setText(config.Waifu2xVersion)
-            Log.Warn("Waifu2x init:{}, encode:{}, version:{}, code:{}, cpuNum:{}/{}, gpuNum:{}, gpuList:{}".format(
-                stat, config.Encode, version, sts, config.UseCpuNum, cpuNum, gpuNum, gpuInfo
+            if hasattr(self.settingView, "UpdateSrModelPathStatus"):
+                self.settingView.UpdateSrModelPathStatus()
+            availModels, totalModels = SrModelManager.CountAvailableModels()
+            Log.Warn("Waifu2x init:{}, encode:{}, version:{}, code:{}, cpuNum:{}/{}, gpuNum:{}, gpuList:{}, modelPath:'{}', models:{}/{}".format(
+                stat, config.Encode, version, sts, config.UseCpuNum, cpuNum, gpuNum, gpuInfo,
+                effectiveModelPath, availModels, totalModels
             ))
         else:
             if not config.CloseWaifu2x:
@@ -293,7 +291,6 @@ class MainView(Main, QtTaskBase):
         if Setting.IsUpdate.value:
             self.helpView.InitUpdate()
 
-        TaskMulti().Start()
         self.searchView.InitWord()
         self.msgLabel = MsgLabel(self)
         self.msgLabel.hide()
@@ -544,8 +541,9 @@ class MainView(Main, QtTaskBase):
         TaskQImage().Stop()
         # QtReadImgPoolManager().Stop()
         # TaskDownload().Stop()
-        TaskMulti().Stop()
         Server().Stop()
+        from server.state_db import StateDbWorker
+        StateDbWorker().Stop()
         # QtTask().Stop()
 
     def OnNewConnection(self):

@@ -1,5 +1,7 @@
-from PySide6.QtGui import QPainterPath, QPixmap, Qt, QPainter
+from PySide6.QtGui import QImage, QPainterPath, QPixmap, Qt, QPainter
 from PySide6.QtWidgets import QLabel
+
+from tools.image_codec import DecodeBytesToQPixmap
 
 
 class HeadLabel(QLabel):
@@ -11,16 +13,23 @@ class HeadLabel(QLabel):
 
     def SetPicture(self, data, titleData=None):
         radio = self.devicePixelRatio()
-        w, h = self.width(), self.height()
+        w = self.minimumWidth() if (self.minimumWidth() > 0 and self.minimumWidth() == self.maximumWidth()) else self.width()
+        h = self.minimumHeight() if (self.minimumHeight() > 0 and self.minimumHeight() == self.maximumHeight()) else self.height()
         self.target = QPixmap(int(w * radio), int(h * radio))
         self.target.setDevicePixelRatio(radio)
         self.target.fill(Qt.transparent)
-        q = QPixmap()
-        q.loadFromData(data)
+        if isinstance(data, QPixmap):
+            q = data
+        elif isinstance(data, QImage):
+            q = QPixmap.fromImage(data)
+        else:
+            q = DecodeBytesToQPixmap(data) if data else QPixmap()
+        if q.isNull():
+            q = QPixmap(":/png/icon/placeholder_avatar.png")
 
         offset = 0
         if titleData:
-            offset = 20
+            offset = min(20, max(6, int(min(w, h) * 0.2)))
 
         targetW = max(1, w - offset)
         targetH = max(1, h - offset)
@@ -45,8 +54,7 @@ class HeadLabel(QLabel):
         self.setPixmap(self.target)
 
         if titleData:
-            p = QPixmap()
-            p.loadFromData(titleData)
+            p = DecodeBytesToQPixmap(titleData)
             titleP = p.scaled(
                 int(w * radio), int(h * radio), Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
             titleP.setDevicePixelRatio(radio)

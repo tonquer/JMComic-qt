@@ -12,6 +12,7 @@ from tools.singleton import Singleton
 import os
 from natsort import natsorted
 
+from tools.pdf_util import IsPdfFile, PdfDocumentReader
 from tools.status import Status
 from tools.str import Str
 from tools.tool import ToolUtil
@@ -20,7 +21,7 @@ from tools.tool import ToolUtil
 class QLocalTask(object):
     def __init__(self, taskId=0):
         self.taskId = taskId
-        self.callBack = None  # addData, laveSize
+        self.callBack = None       # addData, laveSize
         self.callBack2 = None
         self.backParam = None
         self.cleanFlag = ""
@@ -37,39 +38,43 @@ class QLocalTask(object):
 
 
 class LocalData(object):
-    Type1 = 1  # 加载目录
-    Type2 = 2  # 加载文件
-    Type3 = 3  # 加载目录所有
-    Type4 = 4  #
-    Type5 = 5  # 批量加载
-    Type6 = 6  # 批量加载目录列表
-
+    Type1 = 1    # 加载目录
+    Type2 = 2    # 加载文件
+    Type3 = 3    # 加载目录所有
+    Type4 = 4    #
+    Type5 = 5    # 批量加载
+    Type6 = 6    # 批量加载目录列表
+    
     TypeLoadPicFile = 7  # 加载所以图片资源
 
     # AllPictureFormat = ["jpg", "jpeg", "webp", "gif", "apng", "png", "bmp"]
 
     def __init__(self) -> None:
-        self.id = ""  # md5 或者 生成Id
+        self.id     = ""   # md5 或者 生成Id
         self.main_id = ""  # 父节点
-        self.epsId = 1  # 章节ID
-        self.title = ""  # 名称
-        self.file = ""  # 文件名
-        self.path = ""  # 路径
-        self.cover = ""  # 封面缓存
+        self.epsId = 1     # 章节ID
+        self.title  = ""   # 名称
+        self.file = ""     # 文件名
+        self.path   = ""   # 路径
+        self.cover  = ""   # 封面缓存
         self.isZipFile = True
         self.lastIndex = 0
         self.lastEpsId = 0
         self.category = ""
         self.desc = ""
-        self.addTime = 0  # 添加时间
+        self.addTime = 0       # 添加时间
         self.lastReadTime = 0  # 上次阅读时间
-        self.picCnt = 0  # 图片数
-        self.pic = []  # 图片数
-        self.eps = []  # 多章节
+        self.picCnt = 0        # 图片数
+        self.pic = []          # 图片数
+        self.eps = []          # 多章节
 
     @property
     def isWaifu2x(self):
         return "waifu2x" in self.file or "waifu2x" in self.path
+
+    @property
+    def isPdfFile(self):
+        return bool(self.file) and self.file.lower().endswith(".pdf")
 
     def CopyData(self, o):
         assert isinstance(o, LocalData)
@@ -107,7 +112,7 @@ class LocalData(object):
         return
 
     def SortEps(self):
-        self.eps = natsorted(self.eps, key=lambda a: a.title)
+        self.eps = natsorted(self.eps, key=lambda a:a.title)
         if self.eps:
             first = self.eps[0]
             path = first.file.replace(self.file, "").strip("\\").strip("/")
@@ -115,7 +120,6 @@ class LocalData(object):
             for v in self.eps:
                 v.main_id = self.id
         return
-
 
 class TaskLocal(TaskBase, QtTaskBase):
     def __init__(self) -> None:
@@ -140,6 +144,8 @@ class TaskLocal(TaskBase, QtTaskBase):
 
         self.cacheBookZip = None
         self.cacheBookId = ""
+        self.cacheBookPdf = None
+        self.cachePdfBookId = ""
 
     def Run(self):
         while True:
@@ -155,24 +161,41 @@ class TaskLocal(TaskBase, QtTaskBase):
         pass
 
     def RunLoad2(self):
-        while True:
-            task = self._loadQueue.get(True)
-            self._loadQueue.task_done()
+        try:
+            while True:
+                task = self._loadQueue.get(True)
+                self._loadQueue.task_done()
+                try:
+                    if task == "":
+                        break
+                    self._LoadRead2(task)
+                except Exception as es:
+                    Log.Error(es)
+                    self.taskObj.localReadBack.emit(task, Str.Error, b"")
+        finally:
+            self._CloseBookHandles()
+
+    def _CloseBookHandles(self):
+        if getattr(self, "cacheBookZip", None):
             try:
-                if task == "":
-                    break
-                self._LoadRead2(task)
-            except Exception as es:
-                Log.Error(es)
-                self.taskObj.localReadBack.emit(task, Str.Error, b"")
-        pass
+                self.cacheBookZip.close()
+            except Exception:
+                pass
+            self.cacheBookZip = None
+            self.cacheBookId = ""
+        if getattr(self, "cacheBookPdf", None):
+            try:
+                self.cacheBookPdf.Close()
+            except Exception:
+                pass
+            self.cacheBookPdf = None
+            self.cachePdfBookId = ""
 
     def Stop(self):
         self._inQueue.put("")
         self._loadQueue.put("")
-        if self.cacheBookZip:
-            self.cacheBookZip.close()
-            self.cacheBookZip = None
+        if not getattr(self, "thread2", None) or not self.thread2.is_alive():
+            self._CloseBookHandles()
 
     def ClearQImageTaskById(self, taskId):
         self._TakeTask(taskId)
@@ -393,7 +416,7 @@ class TaskLocal(TaskBase, QtTaskBase):
                     if len(data) < 2:
                         continue
                     mat = data[-1].lower()
-                    if mat == "zip" or mat == "cbz":
+                    if mat in ("zip", "cbz", "pdf"):
                         zipFile.append(v.name)
                     if mat in ToolUtil.AllFormatStr:
                         picNum += 1
@@ -413,12 +436,45 @@ class TaskLocal(TaskBase, QtTaskBase):
             Log.Error(es)
         return allData
 
+
+    def ParseBookInfoByPdf(self, fileName):
+        try:
+            st, reader = PdfDocumentReader.Open(fileName)
+            if st != Str.Ok or reader is None:
+                return st, ""
+            try:
+                pageCnt = reader.pageCount
+            finally:
+                reader.Close()
+
+            if pageCnt <= 0:
+                return Str.NotPictureFile, ""
+
+            l = LocalData()
+            l.file = fileName
+            l.path = ""
+            l.id = hashlib.md5(fileName.encode("utf-8")).hexdigest()
+            l.main_id = l.id
+            l.title = os.path.splitext(os.path.basename(fileName))[0]
+            l.isZipFile = True
+            l.addTime = int(time.time())
+            l.pic = [str(i) for i in range(pageCnt)]
+            l.picCnt = pageCnt
+            l.cover = l.pic[0]
+            return Status.Ok, l
+        except Exception as es:
+            Log.Error(es)
+            return Str.ErrorPath, ""
+
     def ParseBookInfoByFile(self, fileName):
         # 解析
-        # 判断ZIP是否存在
+        # 判断文件是否存在
         path = fileName
         if not os.path.isfile(path):
             return Str.ErrorPath, ""
+
+        if IsPdfFile(path):
+            return self.ParseBookInfoByPdf(path)
 
         if not zipfile.is_zipfile(path):
             return Str.NotZIPFile, ""
@@ -460,7 +516,7 @@ class TaskLocal(TaskBase, QtTaskBase):
                 l.path = nextPath
                 l.id = hashlib.md5(fileName.encode("utf-8")).hexdigest()
                 l.main_id = l.id
-                l.title = os.path.basename(fileName).replace(".zip", "").replace(".cbz", "")
+                l.title = os.path.splitext(os.path.basename(fileName))[0]
                 l.isZipFile = True
                 l.addTime = int(time.time())
                 l.pic = allPictureName
@@ -504,6 +560,46 @@ class TaskLocal(TaskBase, QtTaskBase):
         #     v = v.eps[epsId-1]
         try:
             from task.task_cache import TaskCache
+            if v.isZip and IsPdfFile(v.path):
+                if v.index == -1:
+                    try:
+                        pageIndex = int(v.fileName) if v.fileName else 0
+                    except (ValueError, TypeError):
+                        pageIndex = 0
+                    fullPath = f"{v.path}#cover"
+                    isCover = True
+                else:
+                    pageIndex = v.index
+                    fullPath = f"{v.path}#page={pageIndex}"
+                    isCover = False
+
+                imgData = TaskCache().GetMemDataByKey(TaskCache().GetPathCacheKey(fullPath))
+                if imgData:
+                    return Status.Ok, imgData
+
+                if getattr(self, "cachePdfBookId", "") == v.bookId and getattr(self, "cacheBookPdf", None):
+                    data = self.cacheBookPdf.RenderPageToBytes(pageIndex, isCover=isCover)
+                else:
+                    st, reader = PdfDocumentReader.Open(v.path)
+                    if st != Str.Ok or reader is None:
+                        return st, b""
+                    if v.index != -1:
+                        if getattr(self, "cacheBookPdf", None):
+                            self.cacheBookPdf.Close()
+                        self.cacheBookPdf = reader
+                        self.cachePdfBookId = v.bookId
+                        data = reader.RenderPageToBytes(pageIndex, isCover=False)
+                    else:
+                        try:
+                            data = reader.RenderPageToBytes(pageIndex, isCover=True)
+                        finally:
+                            reader.Close()
+
+                if not data:
+                    return Str.NotFoundPicture, b""
+                TaskCache().LoadDataSuc(fullPath, data, v.bookId)
+                return Status.Ok, data
+
             if v.isZip:
                 if self.cacheBookId == v.bookId and self.cacheBookZip:
                     if v.filePath:
@@ -520,24 +616,24 @@ class TaskLocal(TaskBase, QtTaskBase):
                     else:
                         data = f.read(v.fileName)
                 else:
-                    f = zipfile.ZipFile(v.path, 'r')
                     if v.filePath:
                         fullPath = os.path.join(v.path, os.path.join(v.filePath, v.fileName))
                     else:
                         fullPath = os.path.join(v.path, v.fileName)
 
-                    if self.cacheBookZip:
-                        self.cacheBookZip.close()
-                        self.cacheBookZip = None
+                    # 先查内存缓存，命中时避免打开 ZipFile 和驱逐当前阅读中的句柄
+                    imgData = TaskCache().GetMemDataByKey(TaskCache().GetPathCacheKey(fullPath))
+                    if imgData:
+                        return Status.Ok, imgData
 
+                    f = zipfile.ZipFile(v.path, 'r')
                     if v.index != -1:
+                        if self.cacheBookZip:
+                            self.cacheBookZip.close()
                         self.cacheBookZip = f
                         self.cacheBookId = v.bookId
-                    try:
-                        imgData = TaskCache().GetMemDataByKey(TaskCache().GetPathCacheKey(fullPath))
-                        if imgData:
-                            return Status.Ok, imgData
 
+                    try:
                         if v.filePath:
                             data = f.read(v.filePath + "/" + v.fileName)
                         else:
@@ -554,9 +650,8 @@ class TaskLocal(TaskBase, QtTaskBase):
 
                 if not os.path.isfile(filePath):
                     return Str.NotFoundPicture, b""
-                f = open(filePath, "rb")
-                data = f.read()
-                f.close()
+                with open(filePath, "rb") as f:
+                    data = f.read()
 
             ## 添加cache缓存
             TaskCache().LoadDataSuc(fullPath, data, v.bookId)
@@ -573,22 +668,27 @@ class TaskLocal(TaskBase, QtTaskBase):
         return Status.Ok, data
 
     def ParseAllPicPath(self, taskId, dirName):
-        path = dirName
         try:
             if not os.path.isdir(dirName):
                 self.taskObj.localBack.emit(taskId, Str.Ok, [])
                 return
 
+            batch = []
             for filepath, dirnames, filenames in os.walk(dirName):
+                if not self._GetTask(taskId):
+                    return
+                rel = os.path.relpath(filepath, dirName)
+                subPath = "" if rel == "." else rel
                 for filename in filenames:
-                    data = filename.split(".")
-                    if len(data) < 2:
+                    ext = os.path.splitext(filename)[1].lstrip(".").lower()
+                    if not ext or ext not in ToolUtil.AllFormatStr:
                         continue
-                    mat = data[-1].lower()
-                    if mat not in ToolUtil.AllFormatStr:
-                        continue
-                    subPath = filepath.replace(dirName, "").lstrip("\\").lstrip("/")
-                    self.taskObj.localBack.emit(taskId, Str.Waiting, [(subPath, filename)])
+                    batch.append((subPath, filename))
+                    if len(batch) >= 64:
+                        self.taskObj.localBack.emit(taskId, Str.Waiting, batch)
+                        batch = []
+            if batch:
+                self.taskObj.localBack.emit(taskId, Str.Waiting, batch)
             self.taskObj.localBack.emit(taskId, Str.Ok, [])
         except Exception as es:
             Log.Error(es)

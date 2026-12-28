@@ -32,17 +32,33 @@ class QtCustomSlider(QtWidgets.QSlider):
         QtWidgets.QSlider.__init__(self)
         self.label = QLabel(self)
         self._qtTool = weakref.ref(parent)
-        self.label.setFixedSize(QSize(28, 20))
-        self.label.setAutoFillBackground(True)
-        # palette = QPalette()
-        # palette.setColor(QPalette.Background, Qt.white)
-        # self.label.setPalette(palette)
+        self.label.setMinimumSize(QSize(32, 20))
         self.label.setAlignment(Qt.AlignCenter)
         self.label.setVisible(False)
-        self.label.move(0, 3)
+        self.label.move(0, 1)
         self.setMaximum(100)
         self.setOrientation(Qt.Horizontal)
         self.setPageStep(0)
+
+    def _updateBadgeStyle(self):
+        isDark = Setting.ThemeIndex.autoValue == 1
+        bg = "#272B35" if isDark else "#FFFFFF"
+        fg = "#E8ECF2" if isDark else "#1E293B"
+        primary = QtOwner().GetThemeColorList(0)
+        self.label.setStyleSheet(
+            f"background-color: {bg}; color: {fg}; border: 1px solid {primary}; "
+            f"border-radius: 6px; padding: 0px 5px; font-size: 11px; font-weight: 600;"
+        )
+
+    def _positionBadge(self):
+        self.label.setText(str(self.value()))
+        self.label.adjustSize()
+        badgeW = max(32, self.label.width())
+        self.label.resize(badgeW, 20)
+        span = max(1, self.maximum() - self.minimum())
+        x = int((self.width() - badgeW) * (self.value() - self.minimum()) / span)
+        x = max(0, min(max(0, self.width() - badgeW), x))
+        self.label.move(x, max(0, (self.height() - 20) // 2))
 
     @property
     def qtTool(self) -> ReadNewTool:
@@ -50,6 +66,7 @@ class QtCustomSlider(QtWidgets.QSlider):
 
     def mousePressEvent(self, event):
         if not self.label.isVisible():
+            self._updateBadgeStyle()
             self.label.setVisible(True)
         x = event.pos().x()
         w = max(1, self.width())
@@ -60,9 +77,7 @@ class QtCustomSlider(QtWidgets.QSlider):
 
         if not (size - 5 <= x <= size + 5):
             self.setValue(int(round(pos * (self.maximum() - self.minimum()) + self.minimum())))
-            self.label.setText(str(self.value()))
-            size = int((self.width() - self.label.width()) * (self.value() - self.minimum()) / span)
-            self.label.move(size, 3)
+        self._positionBadge()
         super(self.__class__, self).mousePressEvent(event)
 
     def mouseReleaseEvent(self, event):
@@ -72,10 +87,7 @@ class QtCustomSlider(QtWidgets.QSlider):
         super(self.__class__, self).mouseReleaseEvent(event)
 
     def mouseMoveEvent(self, event):
-        self.label.setText(str(self.value()))
-        span = max(1, self.maximum() - self.minimum())
-        size = int((self.width() - self.label.width()) * (self.value() - self.minimum()) / span)
-        self.label.move(size, 3)
+        self._positionBadge()
         super(self.__class__, self).mouseMoveEvent(event)
 
     def leaveEvent(self, event):
@@ -107,12 +119,15 @@ class ReadNewTool(QtWidgets.QWidget, Ui_ReadImg):
         self.zoomSlider.setMaximum(int(100*ReadNewGraphics.MAX_ZOOM))
 
         self.isMaxFull = False
+        self._manualSrOverride = None
         self.curWaifu2x.clicked.connect(self.OpenCurWaifu)
         self.preDownWaifu2x.clicked.connect(self.OpenPreDownloadWaifu2x)
-        self.modelNameButton.setText(ToolUtil.GetShowModelName(Setting.LookModelName.value))
-        self.modelNameButton.setToolTip(Setting.LookModelName.value)
+        self.srRuleButton.clicked.connect(self.OpenSrRuleEditor)
+        from tools.sr_models import SrModelManager
+        SrModelManager.SetModelButtonText(self.modelNameButton, Setting.LookModelName.value)
         self.modelNameButton.clicked.connect(self.OpenSrSelect)
         self.modelNameButton.setEnabled(False)
+        self.SyncSrRuleModeUi()
         self.openGLBox.setChecked(bool(Setting.IsOpenOpenGL.value))
         self.openGLBox.clicked.connect(self.SwitchOpenGL)
         self.animeBox.setChecked(bool(Setting.IsOpenReadAnime.value))
@@ -132,14 +147,61 @@ class ReadNewTool(QtWidgets.QWidget, Ui_ReadImg):
         self.scrollArea.set_opengl(bool(value))
 
     def OpenSrSelect(self):
-        QtOwner().OpenSrSelectModel(self.modelNameButton.toolTip(), self.OpenSrSelectBack)
+        cur = self.modelNameButton.property("sr_model_name") or self.modelNameButton.toolTip() or Setting.LookModelName.value
+        QtOwner().OpenSrSelectModel(cur, self.OpenSrSelectBack)
 
     def OpenSrSelectBack(self, newModName):
-        Setting.LookModelName.SetValue(newModName)
-        self.modelNameButton.setText(ToolUtil.GetShowModelName(Setting.LookModelName.value))
-        self.modelNameButton.setToolTip(Setting.LookModelName.value)
+        from tools.sr_models import SrModelManager
+        if Setting.LookUseSrRules.value:
+            self._manualSrOverride = {
+                "model_name": newModName,
+                "scale": float(self.scaleBox.value() or Setting.LookScale.value),
+            }
+        else:
+            Setting.LookModelName.SetValue(newModName)
+        self.modelNameButton.setProperty("sr_model_name", newModName)
+        SrModelManager.SetModelButtonText(self.modelNameButton, newModName)
         self.UpdateText(None)
         self.scrollArea.reset_waifu2x_results()
+
+    def OpenSrRuleEditor(self):
+        QtOwner().OpenSrRuleEditor(scene="look", callBack=self._OnSrRulesSaved)
+
+    def _OnSrRulesSaved(self, _scene="look"):
+        self._manualSrOverride = None
+        if QtOwner().owner and getattr(QtOwner().owner, "settingView", None):
+            QtOwner().owner.settingView.UpdateSrRuleSummary()
+        self.scrollArea.reset_waifu2x_results()
+        self.scrollArea.update_tool_label(self.scrollArea._cur_idx)
+
+    def GetManualSrOverride(self):
+        return self._manualSrOverride
+
+    def ClearManualSrOverride(self):
+        self._manualSrOverride = None
+        self.SyncSrRuleModeUi()
+
+    def SyncSrRuleModeUi(self, isEditing=False):
+        use_rules = bool(Setting.LookUseSrRules.value)
+        self.srRuleButton.setVisible(use_rules)
+        if use_rules:
+            self._manualSrOverride = None
+            self.waifu2xSave.setVisible(False)
+            self.waifu2xCancle.setVisible(False)
+            self.label_3.setVisible(False)
+            self.scaleLabel.setVisible(False)
+            self.scaleBox.setVisible(False)
+            self.label_8.setVisible(False)
+            self.modelNameButton.setVisible(False)
+        else:
+            self.label_3.setVisible(True)
+            self.label_8.setVisible(True)
+            self.modelNameButton.setVisible(True)
+            self.waifu2xSave.setVisible(not isEditing)
+            self.waifu2xCancle.setVisible(isEditing)
+            self.scaleLabel.setVisible(not isEditing)
+            self.scaleBox.setVisible(isEditing)
+            self.modelNameButton.setEnabled(isEditing)
 
     @property
     def imgFrame(self) -> ReadNewFrame:
@@ -170,6 +232,7 @@ class ReadNewTool(QtWidgets.QWidget, Ui_ReadImg):
         return self.scrollArea._mode
 
     def Show(self, size):
+        self.SyncSrRuleModeUi()
         self.show()
 
     def Close(self, size):
@@ -270,7 +333,7 @@ class ReadNewTool(QtWidgets.QWidget, Ui_ReadImg):
     def SetData(self, pSize=None, dataLen=0, state="",
                 waifuSize=None, waifuDataLen=0,
                 waifuState="", waifuTick=0,
-                isInit=False):
+                isInit=False, dataFmt="", waifuFmt=""):
         if self.readImg.epsName:
             QtOwner().SetSubTitle(self.readImg.epsName + "（{}/{}）".format(self.slider.value(), self.slider.maximum()))
 
@@ -281,25 +344,31 @@ class ReadNewTool(QtWidgets.QWidget, Ui_ReadImg):
             self.resolutionLabel2.setText("{}x{}".format(str(pSize.width()), str(pSize.height())))
 
         if dataLen or isInit:
-            self.sizeLabel2.setText(ToolUtil.GetDownloadSize(dataLen))
+            sizeText = ToolUtil.GetDownloadSize(dataLen)
+            if dataLen and dataFmt:
+                sizeText = "{} ({})".format(sizeText, str(dataFmt).upper())
+            self.sizeLabel2.setText(sizeText)
 
         if waifuSize or isInit:
             if not waifuSize:
                 waifuSize = QSize(0, 0)
             self.waifu2xRes.setText("{}x{}".format(str(waifuSize.width()), str(waifuSize.height())))
         if waifuDataLen or isInit:
-            self.waifu2xSize.setText("" + ToolUtil.GetDownloadSize(waifuDataLen))
+            waifuSizeText = ToolUtil.GetDownloadSize(waifuDataLen)
+            if waifuDataLen and waifuFmt:
+                waifuSizeText = "{} ({})".format(waifuSizeText, str(waifuFmt).upper())
+            self.waifu2xSize.setText(waifuSizeText)
 
         if state or isInit:
             self.stateLable2.setText(Str.GetStr(state))
 
         if waifuState or isInit:
             if waifuState == QtFileData.WaifuStateStart:
-                self.waifu2xStatus.setStyleSheet("color: #F59E0B;")
+                self.waifu2xStatus.setStyleSheet("color: {};".format(QtOwner().GetSemanticColor("warning")))
             elif waifuState == QtFileData.WaifuStateEnd:
-                self.waifu2xStatus.setStyleSheet("color: #10B981;")
+                self.waifu2xStatus.setStyleSheet("color: {};".format(QtOwner().GetSemanticColor("success")))
             elif waifuState == QtFileData.WaifuStateFail:
-                self.waifu2xStatus.setStyleSheet("color: #EF4444;")
+                self.waifu2xStatus.setStyleSheet("color: {};".format(QtOwner().GetSemanticColor("danger")))
             else:
                 self.waifu2xStatus.setStyleSheet("")
             if config.CanWaifu2x:
@@ -348,16 +417,51 @@ class ReadNewTool(QtWidgets.QWidget, Ui_ReadImg):
         return
 
     def UpdateText(self, model):
+        from tools.sr_models import SrModelManager
+        self.SyncSrRuleModeUi(isEditing=self.waifu2xCancle.isVisible())
         if not model:
-            self.scaleLabel.setText(str(Setting.LookScale.value))
-            self.modelNameButton.setText(ToolUtil.GetShowModelName(Setting.LookModelName.value))
-            self.modelNameButton.setToolTip(Setting.LookModelName.value)
+            if not Setting.LookUseSrRules.value:
+                self.scaleLabel.setText(str(Setting.LookScale.value))
+                self.modelNameButton.setProperty("sr_model_name", Setting.LookModelName.value)
+                SrModelManager.SetModelButtonText(self.modelNameButton, Setting.LookModelName.value)
+            self.waifu2xActualModel.setText("-")
+            self.waifu2xActualModel.setToolTip("")
+        elif model.get("skip_sr"):
+            reason = model.get("rule_reason") or "已按超分规则跳过"
+            self.waifu2xActualModel.setText("已跳过")
+            self.waifu2xActualModel.setToolTip(reason)
         else:
-            scale = model.get('scale', 0)
-            modelName = model.get('model_name', "")
-            self.scaleLabel.setText(str(scale))
-            self.modelNameButton.setText(ToolUtil.GetShowModelName(modelName))
-            self.modelNameButton.setToolTip(modelName)
+            scale = model.get("scale", 0)
+            req_name = model.get("model_name", "")
+            actual_name = model.get("actual_model_name", "") or req_name
+            rule_name = model.get("rule_name", "")
+            rule_reason = model.get("rule_reason", "")
+
+            if not Setting.LookUseSrRules.value:
+                self.scaleLabel.setText("{:g}".format(float(scale)) if scale else str(Setting.LookScale.value))
+                self.modelNameButton.setProperty("sr_model_name", req_name or Setting.LookModelName.value)
+                SrModelManager.SetModelButtonText(self.modelNameButton, req_name or Setting.LookModelName.value)
+
+            actual_disp = SrModelManager.GetDisplayName(actual_name) or actual_name or "-"
+            req_disp = SrModelManager.GetDisplayName(req_name) or req_name
+            scale_suffix = " ({:g}x)".format(float(scale)) if scale else ""
+            if req_name and actual_name and actual_name.upper() != req_name.upper():
+                text = "{} ({}{})".format(
+                    actual_disp,
+                    req_disp,
+                    ", {:g}x".format(float(scale)) if scale else "",
+                )
+                tip = "实际模型：{} ({})\n匹配模型：{} ({})".format(actual_disp, actual_name, req_disp, req_name)
+            else:
+                text = actual_disp + scale_suffix if actual_disp != "-" else "-"
+                tip = "{} ({})".format(actual_disp, actual_name) if actual_name else ""
+            if rule_reason:
+                rule_line = "规则：{}".format(rule_reason)
+                if rule_name:
+                    rule_line = "[{}] {}".format(rule_name, rule_line)
+                tip = "{}\n{}".format(tip, rule_line) if tip else rule_line
+            self.waifu2xActualModel.setText(text)
+            self.waifu2xActualModel.setToolTip(tip)
         self.gpuLabel.setText(QtOwner().settingView.GetGpuName())
 
     def OpenLastEps(self):
@@ -447,32 +551,39 @@ class ReadNewTool(QtWidgets.QWidget, Ui_ReadImg):
             Setting.LookReadFull.SetValue(1)
 
     def Waifu2xSave(self):
-        self.scaleBox.setValue(Setting.LookScale.value)
+        if self._manualSrOverride:
+            self.scaleBox.setValue(float(self._manualSrOverride.get("scale", Setting.LookScale.value)))
+        else:
+            self.scaleBox.setValue(Setting.LookScale.value)
         self.SetWaifu2xCancle(True)
 
     def Waifu2xCancle(self):
+        pickedModel = self.modelNameButton.property("sr_model_name") or Setting.LookModelName.value
+        pickedScale = float(self.scaleBox.value())
+        if Setting.LookUseSrRules.value:
+            oldOverride = dict(self._manualSrOverride) if self._manualSrOverride else None
+            self._manualSrOverride = {
+                "model_name": pickedModel,
+                "scale": pickedScale,
+            }
+            self.UpdateText(None)
+            self.SetWaifu2xCancle(False)
+            if oldOverride != self._manualSrOverride:
+                self.scrollArea.reset_waifu2x_results()
+            return
+
         oldModel = Setting.LookModelName.value
         oldScale = Setting.LookScale.value
-        if self.modelNameButton.toolTip():
-            Setting.LookModelName.SetValue(self.modelNameButton.toolTip())
-        # Setting.LookNoise.SetValue(self.noiseBox.currentIndex() -1)
-        Setting.LookScale.SetValue(self.scaleBox.value())
+        if pickedModel:
+            Setting.LookModelName.SetValue(pickedModel)
+        Setting.LookScale.SetValue(pickedScale)
         self.UpdateText(None)
         self.SetWaifu2xCancle(False)
         if oldModel != Setting.LookModelName.value or oldScale != Setting.LookScale.value:
             self.scrollArea.reset_waifu2x_results()
 
     def SetWaifu2xCancle(self, isVisibel=False):
-        self.waifu2xSave.setVisible(not isVisibel)
-        # self.noiseLabel.setVisible(not isVisibel)
-        self.scaleLabel.setVisible(not isVisibel)
-        # self.modelLabel.setVisible(not isVisibel)
-        # self.modelNameButton.setVisible(isVisibel)
-        self.modelNameButton.setEnabled(isVisibel)
-        self.waifu2xCancle.setVisible(isVisibel)
-        # self.noiseBox.setVisible(isVisibel)
-        self.scaleBox.setVisible(isVisibel)
-        # self.modelBox.setVisible(isVisibel)
+        self.SyncSrRuleModeUi(isEditing=isVisibel)
 
     def ScalePicture2(self, value):
         self.zoomSlider.setValue(value)

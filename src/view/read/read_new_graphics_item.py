@@ -58,8 +58,9 @@ class ReadNewGraphicsItem(QGraphicsItem):
     PROGRESS_MIN_D = 28.0  # 进度环最小直径（小于它视觉上看不清）
     PROGRESS_MAX_D = 56.0  # 进度环最大直径（再大就喧宾夺主）
     PROGRESS_RATIO = 0.28  # 直径 = 占位框短边 × 这个值（再钳制到上面两个极值）
-    SPIN_INTERVAL = 80  # 不确定态（总大小未知）转圈动画的帧间隔 ms
-    SPIN_STEP = 0.12  # 每帧相位推进量（1.0 = 转一整圈）
+    SPIN_INTERVAL = 80  # 兼容保留参数（已升级为 VSync 满帧驱动）
+    SPIN_STEP = 0.12  # 兼容保留参数
+    SPIN_SPEED = 1.5  # 不确定态转圈转速（圈/秒，等效原 0.12 / 0.08s = 1.5 rps）
     SPIN_ARC = 100  # 不确定态那段弧的角度（度）
 
     # 不确定态进度环的旋转相位（0~1，1 = 转满一圈）。模块级全局：所有 item 共享
@@ -94,11 +95,17 @@ class ReadNewGraphicsItem(QGraphicsItem):
 
         self._got_bytes = 0                   # 已下载字节数（进度 >100% 时显示它）
         # self._is_waifu2x = False
-        self._cur_is_waifu2x_px = False       # 当前是否使用了waifu2x pixmap
+        self._cur_is_waifu2x_px = False       # 当前是否使用了超分 pixmap
         self._waifu2x_state = 0               # 0 == auto, -1 == close, 1 == open
         self._waifu_reply = None              # 正在进行的超分请求（None = 没在下载）
         self._waifu_tick = 0
         self.waifu_file_data: FileData = None
+        self._waifu_model_name = ""
+        self._waifu_actual_model_name = ""
+        self._waifu_scale = 0.0
+        self._waifu_rule_name = ""
+        self._waifu_rule_reason = ""
+        self._waifu_skipped_by_rule = False
 
         self._fit = False                     # True = 页模式：图片等比缩放画在矩形里（信箱留白）；
                                               # False = 连续模式：拉伸填满整个矩形（无缝拼接）
@@ -129,7 +136,10 @@ class ReadNewGraphicsItem(QGraphicsItem):
         self._movie_buf = None
         if mv is not None:
             mv.stop()
-            mv.setDevice(None)
+            if hasattr(mv, "close"):
+                mv.close()
+            else:
+                mv.setDevice(None)
         if buf is not None:
             buf.close()
             buf.setData(QByteArray())
@@ -159,11 +169,17 @@ class ReadNewGraphicsItem(QGraphicsItem):
                                               # 此时进度环画成不停转圈的"不确定态"
 
         self._got_bytes = 0                   # 已下载字节数（进度 >100% 时显示它）
-        self._cur_is_waifu2x_px = False       # 当前是否使用了waifu2x pixmap
+        self._cur_is_waifu2x_px = False       # 当前是否使用了超分 pixmap
         self._waifu2x_state = 0               # 0 == auto, -1 == close, 1 == open
         self._waifu_reply = None              # 正在进行的超分请求（None = 没在下载）
         self._waifu_tick = 0
         self.waifu_file_data: FileData = None
+        self._waifu_model_name = ""
+        self._waifu_actual_model_name = ""
+        self._waifu_scale = 0.0
+        self._waifu_rule_name = ""
+        self._waifu_rule_reason = ""
+        self._waifu_skipped_by_rule = False
 
         self._fit = False                     # True = 页模式：图片等比缩放居中画在矩形里（周围留白）；
         self._fit_align = (0, 0)              # _fit 模式下内容在矩形里的对齐 (ax, ay)：
@@ -285,8 +301,10 @@ class ReadNewGraphicsItem(QGraphicsItem):
 
     def boundingRect(self) -> QRectF:
         """item 占据的矩形（本地坐标）。Qt 用它做裁剪/碰撞索引，
-        必须覆盖 paint 画到的全部区域——所以接缝叠加也要算进来。"""
-        return self._padded_rect()
+        必须覆盖 paint 画到的全部区域——除了接缝叠加外，还预留 1px 容差覆盖
+        _pixmap_draw_rect / _fit_content_size 为保持 1:1 快路径允许的 ±1 设备像素偏差，
+        避免 MinimalViewportUpdate 下边缘出现 1px 残影或闪动。"""
+        return self._padded_rect().adjusted(-1.0, -1.0, 1.0, 1.0)
 
     def _aligned_rect(self, w: float, h: float) -> QRectF:
         """_fit 模式下把 w×h 的内容放进 item 矩形（_w×_h）时的目标矩形。
@@ -394,10 +412,34 @@ class ReadNewGraphicsItem(QGraphicsItem):
         # 绘制优先级：QMovie 当前帧 > 静态 QPixmap > 占位框。
         # 注意 currentPixmap() 返回的是内部帧的共享副本，每帧取的开销约等于一次
         # 引用计数，不要缓存它（缓存了就永远停在某一帧）。
-        pm = self._movie.currentPixmap() if self._movie is not None else None
+        from_movie = self._movie is not None
+        pm = self._movie.currentPixmap() if from_movie else None
         if pm is None or pm.isNull():
+            from_movie = False
             pm = self.pixmap
         if pm is not None and not pm.isNull():
+            # QMovie 回退路径产出的帧默认 dpr=1.0，但 _movie_scaled_size 是按物理像素
+            # （target * dpr）解码的；若帧尺寸刚好匹配物理目标尺寸，补齐 dpr 让它同样走
+            # 精确 1:1 快路径，避免小数 DPI 下双线性缩放引发闪烁与 5 倍开销。
+            if from_movie and not hasattr(self._movie, "setDevicePixelRatio"):
+                view_dpr = (
+                    widget.devicePixelRatioF()
+                    if widget is not None
+                    else (painter.device().devicePixelRatioF() if painter.device() is not None else 1.0)
+                ) or 1.0
+                if view_dpr > 1.0 + 1e-6 and (pm.devicePixelRatio() or 1.0) <= 1.0 + 1e-6:
+                    z = (self.transform().m11() or 1.0) if self._fit else 1.0
+                    tol = 1.0 / (view_dpr * z) + 1e-6
+                    pw = pm.width() / (view_dpr * z)
+                    ph = pm.height() / (view_dpr * z)
+                    if not self._fit:
+                        if abs(pw - self._w) <= tol and abs(ph - self._h) <= tol:
+                            pm.setDevicePixelRatio(view_dpr)
+                    else:
+                        sc = min(self._w / pm.width(), self._h / pm.height())
+                        cw, ch = pm.width() * sc, pm.height() * sc
+                        if abs(pw - cw) <= tol and abs(ph - ch) <= tol:
+                            pm.setDevicePixelRatio(view_dpr)
             sr = QRectF(pm.rect())    # 源矩形（PM 自身单位；见下面关于 dpr 的说明）
             if self._fit:
                 cw, ch = self._fit_content_size(pm)
@@ -430,8 +472,17 @@ class ReadNewGraphicsItem(QGraphicsItem):
         # view 开了 DontSavePainterState（Qt 不自动保存/恢复 painter 状态），
         # 这里改过的 pen/brush/font 必须自己 save+restore，否则会污染后画的 item
         painter.save()
-        painter.setPen(QColor(0, 0, 0, 25))
-        painter.setBrush(QColor(220, 60, 60, 25) if self._failed else QColor(0, 0, 0, 15))
+        isDark = Setting.ThemeIndex.autoValue == 1
+        if self._failed:
+            borderCol = QColor(239, 68, 68, 120) if isDark else QColor(220, 38, 38, 90)
+            fillCol = QColor(239, 68, 68, 32) if isDark else QColor(220, 38, 38, 22)
+            textCol = QColor("#FCA5A5") if isDark else QColor("#DC2626")
+        else:
+            borderCol = QColor("#2E333E") if isDark else QColor("#E2E8F0")
+            fillCol = QColor("#22252D") if isDark else QColor("#EEF1F5")
+            textCol = QColor("#94A3B8") if isDark else QColor("#64748B")
+        painter.setPen(borderCol)
+        painter.setBrush(fillCol)
         painter.drawRoundedRect(rect, 8, 8)
         if self._reply is not None:
             # 正在下载：画圆形进度环（比一行文字更直观，也顺便说明"卡在下载"）
@@ -442,7 +493,7 @@ class ReadNewGraphicsItem(QGraphicsItem):
             self._draw_progress_ring(painter, rect, self.SPIN_PHASE)
             painter.restore()
             return
-        painter.setPen(QColor(0, 0, 0, 90))
+        painter.setPen(textCol)
         f = painter.font()
         f.setPixelSize(13)
         painter.setFont(f)

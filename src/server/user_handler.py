@@ -16,7 +16,6 @@ from config.setting import Setting
 from task.qt_task import TaskBase
 from server import req
 from task.task_cache import TaskCache
-from task.task_multi import TaskMulti
 from tools.status import Status
 from tools.log import Log
 from tools.str import Str
@@ -1066,7 +1065,12 @@ class DownloadBookHandler(object):
                     buf = bytearray()
                     send = 0
                     now = time.time()
+                    cancelCheck = getattr(task, "cancelCheck", None)
+                    cancelled = False
                     async for chunk in r.aiter_content():
+                        if cancelCheck and cancelCheck():
+                            cancelled = True
+                            break
                         buf.extend(chunk)
                         chunkLen = len(chunk)
                         totalSize += chunkLen
@@ -1077,9 +1081,13 @@ class DownloadBookHandler(object):
                                 TaskBase.taskObj.downloadBack.emit(backData.backParam, send, expectedSize, b"")
                             send = 0
                             now = cur
+                    if cancelled:
+                        del buf
+                        return
                     streamFinished = True
 
                     data = bytes(buf)
+                    del buf
                     fileSize = len(data)
                     if send > 0 and backData.backParam:
                         TaskBase.taskObj.downloadBack.emit(backData.backParam, send, fileSize, b"")
@@ -1123,13 +1131,13 @@ class DownloadBookHandler(object):
                     return
 
             # Log.Info("size:{}, url:{}".format(ToolUtil.GetDownloadSize(fileSize), backData.req.url))
-            _, _, mat, isAni = ToolUtil.GetPictureSize(data)
+            w, h, mat, isAni = await asyncio.to_thread(ToolUtil.GetPictureSize, data)
 
             if len(data) > 0 and backData.req.saveParam and not isAni:
                 try:
                     saveParam = backData.req.saveParam
                     newData = await asyncio.to_thread(
-                        TaskMulti().GetJmPicResultsResult,
+                        ToolUtil.SegmentationPicture,
                         data,
                         saveParam[0],
                         saveParam[1],
@@ -1139,6 +1147,10 @@ class DownloadBookHandler(object):
                         data = newData
                 except Exception as es:
                     Log.Error(es)
+
+            if backData.backParam and len(data) > 0:
+                from task.task_download import TaskDownload
+                TaskDownload().SetPicMeta(backData.backParam, (w, h, mat, isAni))
 
             if config.IsUseCache and len(data) > 0:
                 try:

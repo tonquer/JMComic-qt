@@ -1,18 +1,24 @@
 import time
 
-from PySide6.QtCore import QCoreApplication
-from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QComboBox, QCheckBox, QPushButton, QLabel
+from PySide6.QtCore import QCoreApplication, QTimer, Qt
+from PySide6.QtWidgets import QCheckBox, QWidget
 
-from component.list.comic_list_widget import ComicListWidget
+from component.layout.flow_layout import FlowLayout
 from config import config
 from config.setting import Setting
+from interface.ui_author_update import Ui_AuthorUpdate
 from qt_owner import QtOwner
-from server import req, Log
+from server import Log, req
 from task.qt_task import QtTaskBase
 from tools.book import BookInfo, FavoriteInfo
-from tools.langconv import Converter
+from tools.langconv import ToZhHans
 from tools.status import Status
 from tools.str import Str
+
+
+_PLACEHOLDER_AUTHORS = frozenset({
+    "", "未知", "佚名", "无", "無", "none", "null", "n/a", "unknown", "various", "-", "—", "?", "？",
+})
 
 
 def _Tr(text):
@@ -20,131 +26,363 @@ def _Tr(text):
 
 
 def _NormAuthor(name):
-    """作者名归一化：去空白、转简体、小写，用于去重和匹配搜索结果。"""
+    """作者名归一化：去空白、转简体、小写，并过滤占位符。"""
     if not isinstance(name, str):
         return ""
     name = name.strip()
     if not name:
         return ""
+    low = name.lower()
+    if low in _PLACEHOLDER_AUTHORS:
+        return ""
     try:
-        name = Converter('zh-hans').convert(name)
+        name = ToZhHans(name)
     except Exception:
         pass
-    return name.lower()
+    low = name.lower()
+    if low in _PLACEHOLDER_AUTHORS:
+        return ""
+    return low
 
 
-class AuthorUpdateView(QWidget, QtTaskBase):
-    """关注作者更新：收集收藏（云端 + 本地）里的作者，按作者搜索最新作品，合并后按更新时间排序。"""
+class AuthorUpdateView(QWidget, Ui_AuthorUpdate, QtTaskBase):
+    """关注作者更新：收集本地 + 云端收藏的作者，按作者搜索最新作品，支持分页、搜索与作者筛选。"""
 
-    MAX_CONCURRENT = 4          # 同时在飞的请求数
-    MAX_FAVORITE_PAGES = 200    # 云端收藏最多读多少页（防止异常数据导致死循环）
-    AUTO_REFRESH_SECOND = 30 * 60   # 切回本页时，距上次刷新超过这个时间才自动重新检查
-    RANGE_DAYS = [7, 30, 90, 0]     # 0 = 全部
+    MAX_CONCURRENT = 4
+    PAGE_SIZE = 20
+    DEFAULT_MAX_FAVORITE_PAGES = 20
+    DEFAULT_MAX_ONLINE_AUTHORS = 50
+    AUTO_REFRESH_SECOND = 30 * 60
+    RANGE_DAYS = [7, 30, 90, 0]
 
-    def __init__(self):
-        QWidget.__init__(self)
+    def __init__(self, parent=None):
+        QWidget.__init__(self, parent)
+        Ui_AuthorUpdate.__init__(self)
         QtTaskBase.__init__(self)
-        self.setObjectName("authorUpdateView")
 
-        layout = QVBoxLayout(self)
-        bar = QHBoxLayout()
-        self.rangeBox = QComboBox(self)
-        for _ in self.RANGE_DAYS:
-            self.rangeBox.addItem("")
-        self.rangeBox.setCurrentIndex(1)
-        self.hideFavoriteBox = QCheckBox(self)
-        self.refreshButton = QPushButton(self)
-        self.msgLabel = QLabel(self)
-        bar.addWidget(self.rangeBox)
-        bar.addWidget(self.hideFavoriteBox)
-        bar.addWidget(self.refreshButton)
-        bar.addStretch(1)
-        bar.addWidget(self.msgLabel)
-        layout.addLayout(bar)
-        self.bookList = ComicListWidget(self)
-        layout.addWidget(self.bookList)
-
-        self.rangeBox.currentIndexChanged.connect(self.Render)
-        self.hideFavoriteBox.stateChanged.connect(self.Render)
-        self.refreshButton.clicked.connect(self.Refresh)
-
-        self._gen = 0               # 每次刷新 +1，丢弃旧一轮的回调
+        self._gen = 0
         self._running = False
         self._lastRefresh = 0
-        self._queue = []            # 待发请求 [(kind, arg)]
+        self._lastAccount = ""
+        self._queue = []
         self._inflight = 0
-        self._favPages = 1          # 云端收藏总页数
-        self._authors = {}          # 归一化作者名 -> 原始作者名
+        self._favPages = 1
+        self._favSucceeded = 0
+        self._authorSucceeded = 0
+        self._authors = {}          # norm_key -> display_name
+        self._authorRecency = {}    # norm_key -> latest tick
         self._authorTotal = 0
         self._authorDone = 0
         self._favoriteIds = set()
         self._books = {}            # bookId -> BookInfo
-        self._bookAuthor = {}       # bookId -> 命中的作者原名
-        self._newSince = 0          # 比这个时间更新的标记为"新"
+        self._bookAuthor = {}       # bookId -> display author name
+        self._bookAuthorKey = {}    # bookId -> norm author key
+        self._newSince = 0
+
+        self._searchText = ""
+        self._filteredBooks = []
+        self._page = 1
+        self._pages = 1
+        self._selectedAuthors = set()   # empty => all selected
+        self._authorFacets = []         # [(key, display, count, latestTick)]
+        self._authorCheckboxes = {}     # key -> QCheckBox
+        self._authorPanelDirty = True
+
+        self.setupUi(self)
+        self.setObjectName("authorUpdateView")
+
+        self.authorFlowLayout = FlowLayout(self.authorPanel)
+        self.authorFlowLayout.setContentsMargins(4, 4, 4, 4)
+        self.authorFlowLayout.setSpacing(6)
+        self.authorScrollArea.hide()
+        self.selectAllButton.hide()
+        self.saveButton.hide()
+
+        self.rangeBox.setCurrentIndex(1)
+        self._InitOnlineLimitControls()
+
+        self._searchTimer = QTimer(self)
+        self._searchTimer.setSingleShot(True)
+        self._searchTimer.setInterval(150)
+        self._searchTimer.timeout.connect(self._FlushSearchText)
+
+        self.lineEdit.textChanged.connect(self._OnSearchTextEdited)
+        self.lineEdit.returnPressed.connect(self._FlushSearchText)
+        self.refreshButton.clicked.connect(self.Refresh)
+        self.rangeBox.currentIndexChanged.connect(lambda *_: self.Render(resetPage=True))
+        self.hideFavoriteBox.stateChanged.connect(lambda *_: self.Render(resetPage=True))
+        self.unfoldButton.clicked.connect(self.ToggleAuthorFilter)
+        self.selectAllButton.clicked.connect(self.ToggleSelectAllAuthors)
+        self.saveButton.clicked.connect(self.ApplyAuthorFilter)
+        self.jumpButton.clicked.connect(self.JumpPage)
+        self.bookList.LoadCallBack = self.LoadNextPage
+
         self.retranslateUi(self)
+        self._UpdatePageControls()
+        self._UpdateAuthorFilterLabel()
+
+    def _InitOnlineLimitControls(self):
+        self.favLimitSpin.setRange(1, 200)
+        self.authorLimitSpin.setRange(1, 500)
+        self.favLimitSpin.setValue(self._GetMaxFavoritePages())
+        self.authorLimitSpin.setValue(self._GetMaxOnlineAuthors())
+        self.favLimitSpin.valueChanged.connect(self._OnFavLimitChanged)
+        self.authorLimitSpin.valueChanged.connect(self._OnAuthorLimitChanged)
+        self.onlineLimitWidget.setVisible(True)
+
+    def _OnFavLimitChanged(self, val):
+        Setting.AuthorUpdateMaxFavPages.SetValue(max(1, int(val)))
+
+    def _OnAuthorLimitChanged(self, val):
+        Setting.AuthorUpdateMaxAuthors.SetValue(max(1, int(val)))
+
+    def _GetMaxFavoritePages(self):
+        try:
+            v = int(Setting.AuthorUpdateMaxFavPages.value)
+            return max(1, min(200, v))
+        except Exception:
+            return self.DEFAULT_MAX_FAVORITE_PAGES
+
+    def _GetMaxOnlineAuthors(self):
+        try:
+            v = int(Setting.AuthorUpdateMaxAuthors.value)
+            return max(1, min(500, v))
+        except Exception:
+            return self.DEFAULT_MAX_ONLINE_AUTHORS
 
     def retranslateUi(self, w):
+        Ui_AuthorUpdate.retranslateUi(self, w)
         self.setWindowTitle(_Tr("作者更新"))
-        names = [_Tr("最近7天"), _Tr("最近30天"), _Tr("最近90天"), _Tr("全部")]
-        for i, name in enumerate(names):
-            self.rangeBox.setItemText(i, name)
-        self.hideFavoriteBox.setText(_Tr("隐藏已收藏"))
-        self.refreshButton.setText(_Tr("刷新"))
+        self._UpdateAuthorFilterLabel()
+        self._UpdatePageControls()
 
     def SwitchCurrent(self, **kwargs):
-        if not config.LoginUserName:
-            QtOwner().ShowError(Str.GetStr(Str.NotLogin))
+        refresh = kwargs.get("refresh")
+        curAccount = str(config.LoginUserName or "")
+        accountChanged = curAccount != self._lastAccount
+        if self._running and not accountChanged:
             return
-        if self._running:
-            return
-        if not self._lastRefresh or time.time() - self._lastRefresh > self.AUTO_REFRESH_SECOND:
+        if accountChanged or refresh or not self._lastRefresh or (time.time() - self._lastRefresh > self.AUTO_REFRESH_SECOND):
             self.Refresh()
+
+    # ---------------- 搜索与作者筛选 ----------------
+
+    def _OnSearchTextEdited(self, _text):
+        self._searchTimer.start()
+
+    def _FlushSearchText(self):
+        if self._searchTimer.isActive():
+            self._searchTimer.stop()
+        self.SearchTextChange(self.lineEdit.text())
+
+    def SearchTextChange(self, text):
+        cleaned = str(text or "").strip()
+        if cleaned == self._searchText:
+            return
+        self._searchText = cleaned
+        self.Render(resetPage=True)
+
+    def _MatchesSearch(self, book, bookId):
+        if not self._searchText:
+            return True
+        needle = ToZhHans(self._searchText).lower()
+        haystack = " ".join([
+            str(bookId),
+            str(book.baseInfo.title or ""),
+            str(self._bookAuthor.get(bookId, "")),
+            str(book.baseInfo.author or ""),
+            ",".join(book.baseInfo.category or []),
+            ",".join(book.baseInfo.tagList or []),
+        ])
+        return needle in ToZhHans(haystack).lower()
+
+    def ToggleAuthorFilter(self):
+        show = self.authorScrollArea.isHidden()
+        if show:
+            if self._authorPanelDirty:
+                self._RebuildAuthorPanel()
+            self.authorScrollArea.show()
+            self.selectAllButton.show()
+            self.saveButton.show()
+            self._SyncAuthorScrollHeight()
+        else:
+            self.authorScrollArea.hide()
+            self.selectAllButton.hide()
+            self.saveButton.hide()
+        self._UpdateAuthorFilterLabel()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if not self.authorScrollArea.isHidden():
+            self._SyncAuthorScrollHeight()
+
+    def _SyncAuthorScrollHeight(self):
+        w = max(240, self.authorScrollArea.viewport().width())
+        h = self.authorFlowLayout.heightForWidth(w)
+        if h <= 0:
+            h = self.authorFlowLayout.sizeHint().height()
+        target = min(180, max(44, h + 12))
+        self.authorScrollArea.setFixedHeight(target)
+
+    def ToggleSelectAllAuthors(self):
+        if not self._authorCheckboxes:
+            return
+        allChecked = all(cb.isChecked() for cb in self._authorCheckboxes.values())
+        for cb in self._authorCheckboxes.values():
+            cb.setChecked(not allChecked)
+
+    def ApplyAuthorFilter(self):
+        if self._authorCheckboxes:
+            checked = {k for k, cb in self._authorCheckboxes.items() if cb.isChecked()}
+            if len(checked) == len(self._authorCheckboxes) or not checked:
+                self._selectedAuthors = set()
+            else:
+                self._selectedAuthors = checked
+        self.authorScrollArea.hide()
+        self.selectAllButton.hide()
+        self.saveButton.hide()
+        self._UpdateAuthorFilterLabel()
+        self.Render(resetPage=True)
+
+    def _UpdateAuthorFilterLabel(self):
+        total = len(self._authorFacets)
+        if not self._selectedAuthors:
+            self.authorNumLabel.setText(_Tr("全部 ({})").format(total))
+        else:
+            self.authorNumLabel.setText(_Tr("已选 {}/{}").format(len(self._selectedAuthors), total))
+        expanded = not self.authorScrollArea.isHidden()
+        self.unfoldButton.setText(_Tr("收起") if expanded else _Tr("展开"))
+
+    def _ClearAuthorPanel(self):
+        while self.authorFlowLayout.count():
+            item = self.authorFlowLayout.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.setParent(None)
+                w.deleteLater()
+        self._authorCheckboxes.clear()
+
+    def _RebuildAuthorPanel(self):
+        self._ClearAuthorPanel()
+        for key, display, count, _tick in self._authorFacets:
+            cb = QCheckBox(f"{display} ({count})", self.authorPanel)
+            cb.setChecked((not self._selectedAuthors) or (key in self._selectedAuthors))
+            self.authorFlowLayout.addWidget(cb)
+            self._authorCheckboxes[key] = cb
+        self._authorPanelDirty = False
+        self._UpdateAuthorFilterLabel()
+
+    def _RebuildAuthorFacets(self):
+        stats = {}  # key -> [display, count, latestTick]
+        for bookId, book in self._books.items():
+            key = self._bookAuthorKey.get(bookId, "")
+            if not key:
+                continue
+            display = self._bookAuthor.get(bookId, key)
+            tick = int(book.baseInfo.addTime or 0)
+            entry = stats.get(key)
+            if entry is None:
+                stats[key] = [display, 1, tick]
+            else:
+                entry[1] += 1
+                if tick > entry[2]:
+                    entry[2] = tick
+        self._authorFacets = sorted(
+            [(k, v[0], v[1], v[2]) for k, v in stats.items()],
+            key=lambda x: (-x[3], -x[2], x[1]),
+        )
+        validKeys = {x[0] for x in self._authorFacets}
+        self._selectedAuthors &= validKeys
+        self._authorPanelDirty = True
+        if not self.authorScrollArea.isHidden():
+            self._RebuildAuthorPanel()
+            self._SyncAuthorScrollHeight()
+        else:
+            self._UpdateAuthorFilterLabel()
 
     # ---------------- 刷新流程 ----------------
 
     def Refresh(self):
-        if not config.LoginUserName:
-            QtOwner().ShowError(Str.GetStr(Str.NotLogin))
-            return
         self._gen += 1
+        gen = self._gen
         self._running = True
+        self._lastAccount = str(config.LoginUserName or "")
         self._queue = []
         self._inflight = 0
         self._favPages = 1
+        self._favSucceeded = 0
+        self._authorSucceeded = 0
         self._authors = {}
+        self._authorRecency = {}
         self._authorTotal = 0
         self._authorDone = 0
         self._favoriteIds = set()
         self._books = {}
         self._bookAuthor = {}
+        self._bookAuthorKey = {}
+        self._filteredBooks = []
+        self._authorFacets = []
+        self._authorPanelDirty = True
         self.refreshButton.setEnabled(False)
         self.bookList.clear()
-        self._LoadLocalFavorites()
+        self.bookList.UpdateState(isLoading=True)
         self.msgLabel.setText(_Tr("正在读取收藏…"))
-        self._queue.append(("fav", 1))
-        self._Pump()
+        self._LoadLocalFavorites(gen)
 
-    def _LoadLocalFavorites(self):
-        try:
-            view = QtOwner().localFavoriteView
-            books = view.db.SearchFavorite(-1, 0, 0, 0, "")
-        except Exception as es:
-            Log.Error(es)
+    def _LoadLocalFavorites(self, gen):
+        owner = QtOwner().owner
+        favView = getattr(owner, "localFavoriteView", None) if owner is not None else None
+        db = getattr(favView, "db", None) if favView is not None else None
+        if db is not None and hasattr(db, "LoadAuthorSummaryAsync"):
+            db.LoadAuthorSummaryAsync(
+                callback=lambda res, g=gen: self._OnLocalSummaryLoaded(res, g),
+                errorCallback=lambda _err, g=gen: self._AfterLocalFavoritesLoaded(g),
+            )
             return
-        for bookId, info in books.items():
-            self._AddFavoriteBook(info)
+        self._AfterLocalFavoritesLoaded(gen)
+
+    def _OnLocalSummaryLoaded(self, res, gen):
+        if gen != self._gen:
+            return
+        favIds, authorRows = res or (set(), [])
+        self._favoriteIds.update(str(bid) for bid in favIds if bid)
+        for authorName, tick, _bid in authorRows:
+            self._AddAuthorCandidate(authorName, tick)
+        self._AfterLocalFavoritesLoaded(gen)
+
+    def _AfterLocalFavoritesLoaded(self, gen):
+        if gen != self._gen:
+            return
+        if config.LoginUserName:
+            self._queue.append(("fav", 1))
+            self._Pump()
+        elif self._authors:
+            self._StartAuthors()
+            self._Pump()
+        else:
+            self._running = False
+            self.refreshButton.setEnabled(True)
+            self.bookList.UpdateState(isLoading=False)
+            self.msgLabel.setText(Str.GetStr(Str.NotLogin))
+
+    def _AddAuthorCandidate(self, authorName, tick=0):
+        key = _NormAuthor(authorName)
+        if not key:
+            return
+        if key not in self._authors:
+            self._authors[key] = str(authorName).strip()
+        prevTick = self._authorRecency.get(key, 0)
+        t = int(tick or 0)
+        if t > prevTick:
+            self._authorRecency[key] = t
 
     def _AddFavoriteBook(self, book):
         self._favoriteIds.add(str(book.baseInfo.id))
         author = book.baseInfo.author
-        if isinstance(author, list):
-            authors = author
-        else:
-            authors = [author]
+        authors = author if isinstance(author, list) else [author]
+        tick = int(getattr(book.baseInfo, "addTime", 0) or 0)
         for a in authors:
-            key = _NormAuthor(a)
-            if key and key not in self._authors:
-                self._authors[key] = a.strip()
+            self._AddAuthorCandidate(a, tick)
 
     def _Pump(self):
         while self._queue and self._inflight < self.MAX_CONCURRENT:
@@ -164,12 +402,14 @@ class AuthorUpdateView(QWidget, QtTaskBase):
         self._inflight -= 1
         try:
             if raw.get("st") == Status.Ok:
+                self._favSucceeded += 1
                 f = raw["favorite"]
                 assert isinstance(f, FavoriteInfo)
                 for book in f.bookList:
                     self._AddFavoriteBook(book)
                 if page == 1:
-                    self._favPages = min(self.MAX_FAVORITE_PAGES, (f.total - 1) // max(1, f.count) + 1)
+                    maxPages = self._GetMaxFavoritePages()
+                    self._favPages = min(maxPages, (f.total - 1) // max(1, f.count) + 1)
                     for p in range(2, self._favPages + 1):
                         self._queue.append(("fav", p))
             else:
@@ -178,17 +418,22 @@ class AuthorUpdateView(QWidget, QtTaskBase):
                     QtOwner().CheckShowMsg(raw)
         except Exception as es:
             Log.Error(es)
-        # 收藏页全部返回后（队列里没有收藏页、也没有在飞的请求）进入作者阶段
         if self._inflight == 0 and not any(k == "fav" for k, _ in self._queue):
             self._StartAuthors()
         self._Pump()
 
+    def _SelectOnlineAuthorKeys(self):
+        maxAuthors = self._GetMaxOnlineAuthors()
+        keys = sorted(self._authors.keys(), key=lambda k: (-self._authorRecency.get(k, 0), self._authors[k]))
+        return keys[:maxAuthors]
+
     def _StartAuthors(self):
         if self._authorTotal:
             return
-        self._authorTotal = len(self._authors)
-        for name in self._authors.values():
-            self._queue.append(("author", name))
+        selectedKeys = self._SelectOnlineAuthorKeys()
+        self._authorTotal = len(selectedKeys)
+        for key in selectedKeys:
+            self._queue.append(("author", self._authors[key]))
         if self._authorTotal:
             self._UpdateProgress()
 
@@ -200,17 +445,18 @@ class AuthorUpdateView(QWidget, QtTaskBase):
         self._authorDone += 1
         try:
             if raw.get("st") == Status.Ok:
+                self._authorSucceeded += 1
                 key = _NormAuthor(author)
                 for book in raw.get("bookList", []):
                     assert isinstance(book, BookInfo)
                     bAuthor = _NormAuthor(book.baseInfo.author)
-                    # author 搜索可能是模糊匹配，只保留作者名对得上的
                     if bAuthor and key not in bAuthor and bAuthor not in key:
                         continue
                     bookId = str(book.baseInfo.id)
                     if bookId not in self._books:
                         self._books[bookId] = book
                         self._bookAuthor[bookId] = author
+                        self._bookAuthorKey[bookId] = key
             else:
                 Log.Warn("author update, search fail, author:{}, st:{}".format(author, raw.get("st")))
         except Exception as es:
@@ -226,39 +472,31 @@ class AuthorUpdateView(QWidget, QtTaskBase):
             return
         self._running = False
         self.refreshButton.setEnabled(True)
-        now = int(time.time())
-        # "新"标记：比上一次刷新完成时间更新的作品
-        self._newSince = Setting.AuthorUpdateLastTick.value
-        Setting.AuthorUpdateLastTick.SetValue(now)
-        self._lastRefresh = now
-        self.Render()
+        self.bookList.UpdateState(isLoading=False)
+        anySuccess = (self._authorSucceeded > 0) or (self._authorTotal == 0 and self._favSucceeded > 0)
+        if anySuccess:
+            now = int(time.time())
+            self._newSince = Setting.AuthorUpdateLastTick.value
+            Setting.AuthorUpdateLastTick.SetValue(now)
+            self._lastRefresh = now
+        self._RebuildAuthorFacets()
+        self.Render(resetPage=True)
 
-    # ---------------- 显示 ----------------
+    # ---------------- 分页与渲染 ----------------
 
-    def Render(self):
-        if self._running:
-            return
-        if not self._authorTotal:
-            self.bookList.clear()
-            self.msgLabel.setText(_Tr("收藏里没有找到作者信息"))
-            return
-        days = self.RANGE_DAYS[max(0, self.rangeBox.currentIndex())]
-        minTick = int(time.time()) - days * 24 * 3600 if days else 0
-        hideFavorite = self.hideFavoriteBox.isChecked()
-        books = []
-        for bookId, book in self._books.items():
-            tick = book.baseInfo.addTime or 0
-            if minTick and tick < minTick:
-                continue
-            if hideFavorite and bookId in self._favoriteIds:
-                continue
-            books.append(book)
-        books.sort(key=lambda b: b.baseInfo.addTime or 0, reverse=True)
+    def _UpdatePageControls(self):
+        self._pages = max(1, (len(self._filteredBooks) - 1) // self.PAGE_SIZE + 1) if self._filteredBooks else 1
+        self._page = max(1, min(self._page, self._pages))
+        self.spinBox.setMaximum(self._pages)
+        self.spinBox.setValue(self._page)
+        self.pages.setText(f"{Str.GetStr(Str.Page)}：{self._page}/{self._pages}")
+        self.bookList.UpdatePage(self._page, self._pages)
 
-        self.bookList.clear()
-        newCount = 0
+    def _AppendPageItems(self, page):
+        start = (page - 1) * self.PAGE_SIZE
+        end = start + self.PAGE_SIZE
         color = QtOwner().GetThemeColor()
-        for book in books:
+        for book in self._filteredBooks[start:end]:
             bookId = str(book.baseInfo.id)
             self.bookList.AddBookItemByBook(book)
             item = self.bookList.item(self.bookList.count() - 1)
@@ -272,10 +510,71 @@ class AuthorUpdateView(QWidget, QtTaskBase):
                 parts.append(",".join(book.baseInfo.category))
             widget.categoryLabel.setText(" · ".join(p for p in parts if p))
             if self._newSince and (book.baseInfo.addTime or 0) > self._newSince:
-                newCount += 1
                 widget.SetTitle(book.baseInfo.title, "<font color={}> ({})</font>".format(color, _Tr("新")))
-        self.bookList.UpdatePage(1, 1)
-        self.bookList.UpdateState()
+
+    def LoadNextPage(self):
+        if self._running or self._page >= self._pages:
+            self.bookList.UpdateState(isLoading=False)
+            return
+        self._page += 1
+        self._AppendPageItems(self._page)
+        self._UpdatePageControls()
+        self.bookList.UpdateState(isLoading=False)
+
+    def JumpPage(self):
+        if self._running:
+            return
+        # 兼容用户在 spinBox 键入数字但未失焦提交的场景
+        try:
+            self.spinBox.interpretText()
+        except Exception:
+            pass
+        try:
+            page = int(self.spinBox.text().strip())
+        except Exception:
+            page = self.spinBox.value()
+        page = max(1, min(page, self._pages))
+        self._page = page
+        self.bookList.clear()
+        self._AppendPageItems(self._page)
+        self._UpdatePageControls()
+        self.bookList.UpdateState(isLoading=False)
+
+    def Render(self, resetPage=True):
+        if self._running:
+            return
+        if not self._authorTotal and not self._books:
+            self.bookList.clear()
+            self._filteredBooks = []
+            self._UpdatePageControls()
+            self.msgLabel.setText(_Tr("收藏里没有找到作者信息"))
+            return
+        days = self.RANGE_DAYS[max(0, self.rangeBox.currentIndex())]
+        minTick = int(time.time()) - days * 24 * 3600 if days else 0
+        hideFavorite = self.hideFavoriteBox.isChecked()
+        books = []
+        newCount = 0
+        for bookId, book in self._books.items():
+            tick = int(book.baseInfo.addTime or 0)
+            if minTick and tick < minTick:
+                continue
+            if hideFavorite and bookId in self._favoriteIds:
+                continue
+            if self._selectedAuthors and self._bookAuthorKey.get(bookId) not in self._selectedAuthors:
+                continue
+            if not self._MatchesSearch(book, bookId):
+                continue
+            books.append(book)
+            if self._newSince and tick > self._newSince:
+                newCount += 1
+        books.sort(key=lambda b: int(b.baseInfo.addTime or 0), reverse=True)
+        self._filteredBooks = books
+        if resetPage:
+            self._page = 1
+        self._UpdatePageControls()
+        self.bookList.clear()
+        self._AppendPageItems(self._page)
+        self.bookList.UpdateState(isLoading=False)
         msg = _Tr("{} 位作者，{} 部作品").format(self._authorTotal, len(books))
         if newCount:
             msg += _Tr("，{} 部新更新").format(newCount)

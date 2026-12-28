@@ -244,6 +244,10 @@ class BookInfo(object):
         return self.baseInfo.tagList
 
     @property
+    def tags(self):
+        return self.baseInfo.tagList
+
+    @property
     def id(self):
         return self.baseInfo.id
 

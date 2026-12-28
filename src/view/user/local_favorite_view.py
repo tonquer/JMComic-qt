@@ -53,8 +53,7 @@ class LocalFavoriteView(QtWidgets.QWidget, Ui_LocalFavorite, QtTaskBase):
         self.lineEdit.textChanged.connect(self.SearchTextChange)
         self.searchText = ""
         self.db = LocalFavoriteDb()
-        bookList = self.db.SearchFavorite(-1, 0, 0, 0, "")
-        self.allBookIds = set(bookList.keys())
+        self.allBookIds = set()
         # self.allDownButton.clicked.connect(self.OpenSomeBook)
         self.importButton.clicked.connect(self.ImportFavorite)
         self.startEpsUpdate.clicked.connect(self.StartUpdateEps)
@@ -62,14 +61,33 @@ class LocalFavoriteView(QtWidgets.QWidget, Ui_LocalFavorite, QtTaskBase):
         self.maxPage = 1
         self.loadFidNum = 0
         self.loadFid = []
-        self.folderDict = self.db.LoadFold()
-        self.fidBookList = self.db.LoadBookFold()
+        self.folderDict = {}
+        self.fidBookList = {}
+        self._querySeq = 0
+        self._metaLoaded = False
+        self._pendingAddIds = set()
+        self._pendingDelIds = set()
+        self._totalFiltered = 0
+        self.db.LoadMetaAsync(self._OnMetaLoaded)
         self.folderBox.currentIndexChanged.connect(self.RefreshDataFocus)
         self.updateEpsIds = []
         self.updateMax = 0
         self.updateRetryMap = {}
         # self.updateFailIds = []
         self.updateTick = 0
+
+    def _OnMetaLoaded(self, data):
+        bookIds, folders, fidBooks = data
+        self._metaLoaded = True
+        merged = (set(bookIds) | self._pendingAddIds) - self._pendingDelIds
+        self.allBookIds = merged
+        if not self.folderDict:
+            self.folderDict = dict(folders)
+        if not self.fidBookList:
+            self.fidBookList = {k: set(v) for k, v in fidBooks.items()}
+        if self.isVisible():
+            self.InitFolder()
+            self.RefreshDataFocus()
 
     def GetFidByName(self, name):
         for k, v in self.folderDict.items():
@@ -98,8 +116,8 @@ class LocalFavoriteView(QtWidgets.QWidget, Ui_LocalFavorite, QtTaskBase):
             QtOwner().ShowError(Str.GetStr(Str.NotLogin))
             return
 
-        isShow = QMessageBox.information(self, Str.GetStr(Str.ImportFavorite), Str.GetStr(Str.ImportFavoriteNotice), QtWidgets.QMessageBox.Yes|QtWidgets.QMessageBox.No)
-        if isShow != QtWidgets.QMessageBox.Yes:
+        from component.dialog.bika_message_dialog import BikaMessageDialog
+        if not BikaMessageDialog.Confirm(self, Str.GetStr(Str.ImportFavorite), Str.GetStr(Str.ImportFavoriteNotice)):
             return
         self.SetEnable(False)
         QtOwner().ShowLoading()
@@ -172,8 +190,19 @@ class LocalFavoriteView(QtWidgets.QWidget, Ui_LocalFavorite, QtTaskBase):
         sortKey = self.sortKeyCombox.currentIndex()
         name = self.folderBox.currentText()
         fid = self.GetFidByName(name)
-        bookList = self.db.SearchFavorite(self.bookList.page, sortKey, sortId, fid, self.searchText)
-        self.SearchLocalBack(bookList.values())
+        self._querySeq += 1
+        seq = self._querySeq
+        self.db.SearchFavoritePageAsync(
+            self.bookList.page, sortKey, sortId, fid, self.searchText,
+            callback=lambda res, s=seq: self._OnPageLoaded(res, s),
+        )
+
+    def _OnPageLoaded(self, res, seq):
+        if seq != self._querySeq:
+            return
+        total, bookList = res
+        self._totalFiltered = total
+        self.SearchLocalBack(bookList.values(), total=total)
 
     def SearchTextChangeBack(self, bookList):
         self.bookList.UpdatePage(1, 1)
@@ -184,9 +213,9 @@ class LocalFavoriteView(QtWidgets.QWidget, Ui_LocalFavorite, QtTaskBase):
         self.UpdatePageNum()
         return
 
-    def UpdatePageNum(self):
-        maxFovorite = len(self.allBookIds)
-        self.bookList.pages = max(0, (maxFovorite-1)) // 20 + 1
+    def UpdatePageNum(self, total=None):
+        maxFovorite = len(self.allBookIds) if total is None else total
+        self.bookList.pages = max(0, (maxFovorite - 1)) // 20 + 1 if maxFovorite > 0 else 1
         self.pages.setText("{}/{}".format(self.bookList.page, self.bookList.pages) + Str.GetStr(Str.Page))
         self.nums.setText(Str.GetStr(Str.FavoriteNum) + ": {}".format(maxFovorite))
         self.spinBox.setValue(self.bookList.page)
@@ -206,8 +235,15 @@ class LocalFavoriteView(QtWidgets.QWidget, Ui_LocalFavorite, QtTaskBase):
         pass
 
     def BatchDelCallBack(self, bookIds):
-        for bookId in bookIds:
-            self.DelFavorites(bookId)
+        ids = [str(bid) for bid in bookIds if bid]
+        if ids:
+            for bid in ids:
+                self.allBookIds.discard(bid)
+                self._pendingAddIds.discard(bid)
+                self._pendingDelIds.add(bid)
+                for s in self.fidBookList.values():
+                    s.discard(bid)
+            self.db.DelFavoritesBatchAsync(ids)
         self.RefreshData()
         pass
 
@@ -215,36 +251,44 @@ class LocalFavoriteView(QtWidgets.QWidget, Ui_LocalFavorite, QtTaskBase):
         return str(bookId) in self.allBookIds
 
     def AddFavorites(self, bookInfo):
-        self.db.AddBookToDB(bookInfo)
-        self.allBookIds.add(str(bookInfo.baseInfo.id))
+        bid = str(bookInfo.baseInfo.id)
+        self.allBookIds.add(bid)
+        self._pendingDelIds.discard(bid)
+        self._pendingAddIds.add(bid)
+        self.db.AddBookToDBAsync(bookInfo)
 
     def AddFavoritesAndFidName(self, bookInfo, fidName):
-        self.db.AddBookToDB(bookInfo)
-        self.allBookIds.add(str(bookInfo.baseInfo.id))
+        bid = str(bookInfo.baseInfo.id)
+        self.allBookIds.add(bid)
+        self._pendingDelIds.discard(bid)
+        self._pendingAddIds.add(bid)
+        self.db.AddBookToDBAsync(bookInfo)
         fid = self.GetFidByName(fidName)
-        self.db.AddBookFavoriteFid(str(bookInfo.baseInfo.id), fid)
-        self.fidBookList = self.db.LoadBookFold()
+        if fid:
+            self.fidBookList.setdefault(fid, set()).add(bid)
+            self.db.UpdateBooksFavoriteFidAsync([bid], [fid])
 
     def DelFavorites(self, bookId):
-        self.db.DelFavoriteDB(bookId)
-        self.allBookIds.discard(str(bookId))
-        self.fidBookList = self.db.LoadBookFold()
+        bid = str(bookId)
+        self.allBookIds.discard(bid)
+        self._pendingAddIds.discard(bid)
+        self._pendingDelIds.add(bid)
+        for s in self.fidBookList.values():
+            s.discard(bid)
+        self.db.DelFavoriteDBAsync(bid)
 
     def AddFidByName(self, name):
         if not name:
             return False
-        fid = 0
-        for k, v in self.folderDict.items():
+        for v in self.folderDict.values():
             if v == name:
-                fid = k
-                break
-        if (fid > 0):
-            return False
-        isSuc = self.db.AddFavoriteFid(name)
-        self.folderDict = self.db.LoadFold()
-        self.fidBookList = self.db.LoadBookFold()
+                return False
+        newFid = max(self.folderDict.keys(), default=0) + 1
+        self.folderDict[newFid] = name
+        self.fidBookList.setdefault(newFid, set())
+        self.db.AddFavoriteFidAsync(name, fid=newFid)
         self.InitFolder()
-        return isSuc
+        return True
 
     def DelFidByName(self, name):
         fid = 0
@@ -254,17 +298,22 @@ class LocalFavoriteView(QtWidgets.QWidget, Ui_LocalFavorite, QtTaskBase):
                 break
         if not fid:
             return False
-        isSuc = self.db.DelFavoriteFid(fid)
-        self.folderDict = self.db.LoadFold()
-        self.fidBookList = self.db.LoadBookFold()
+        self.folderDict.pop(fid, None)
+        self.fidBookList.pop(fid, None)
+        self.db.DelFavoriteFidAsync(fid)
         self.InitFolder()
-        return isSuc
+        return True
 
     def UpdateBookFid(self, bookList, fids):
-        for bookId in bookList:
-            self.db.UpdateBookFavoriteFid(bookId, fids)
-        self.folderDict = self.db.LoadFold()
-        self.fidBookList = self.db.LoadBookFold()
+        ids = [str(b) for b in bookList if b]
+        validFids = [int(f) for f in fids if int(f) != 0]
+        for bid in ids:
+            for s in self.fidBookList.values():
+                s.discard(bid)
+            for fid in validFids:
+                self.fidBookList.setdefault(fid, set()).add(bid)
+        if ids:
+            self.db.UpdateBooksFavoriteFidAsync(ids, validFids)
         return True
 
     def LoadNextPage(self):
@@ -283,11 +332,11 @@ class LocalFavoriteView(QtWidgets.QWidget, Ui_LocalFavorite, QtTaskBase):
         QtOwner().ShowLoading()
         self.SearchTextChange(self.searchText)
 
-    def SearchLocalBack(self, bookList):
+    def SearchLocalBack(self, bookList, total=None):
         QtOwner().CloseLoading()
         for info in bookList:
             self.bookList.AddBookItemByBook(info, isShowHistory=True)
-        self.UpdatePageNum()
+        self.UpdatePageNum(total=total)
         return
 
     def InitFolder(self):

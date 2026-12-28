@@ -1,9 +1,9 @@
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QMouseEvent
-from PySide6.QtWidgets import QListWidget, QAbstractItemView, QScroller, QScrollerProperties
+from PySide6.QtWidgets import QListWidget, QAbstractItemView
 
 from component.scroll.smooth_scroll_bar import SmoothScrollBar
-from config.setting import Setting
+from component.scroll.touch_scroll import HandleWheelScroll, InstallTouchScroll, StopTouchScroll
 from qt_owner import QtOwner
 from task.qt_task import QtTaskBase
 from tools.str import Str
@@ -22,22 +22,11 @@ class BaseListWidget(QListWidget, QtTaskBase):
         self.LikeBack = None
         self.KillBack = None
         self.parentId = -1
-        self.vScrollBar = None
-        if Setting.IsGrabGesture.value:
-            QScroller.grabGesture(self, QScroller.ScrollerGestureType.LeftMouseButtonGesture)
-            propertiesOne = QScroller.scroller(self).scrollerProperties()
-            print(propertiesOne.scrollMetric(QScrollerProperties.ScrollMetric.MousePressEventDelay))
-            propertiesOne.setScrollMetric(QScrollerProperties.ScrollMetric.MousePressEventDelay, 1)
-            propertiesOne.setScrollMetric(QScrollerProperties.ScrollMetric.VerticalOvershootPolicy, QScrollerProperties.OvershootPolicy.OvershootAlwaysOff)
-            propertiesOne.setScrollMetric(QScrollerProperties.ScrollMetric.HorizontalOvershootPolicy, QScrollerProperties.OvershootPolicy.OvershootAlwaysOff)
-            propertiesOne.setScrollMetric(QScrollerProperties.ScrollMetric.AcceleratingFlickMaximumTime , 0)
-            QScroller.scroller(self).setScrollerProperties(propertiesOne)
-            self.verticalScrollBar().valueChanged.connect(self.ValueChange)
-        else:
-            self.vScrollBar = SmoothScrollBar()
-            self.vScrollBar.setOrientation(Qt.Vertical)
-            self.setVerticalScrollBar(self.vScrollBar)
-            self.vScrollBar.MoveEvent.connect(self.OnActionTriggered)
+        self.vScrollBar = SmoothScrollBar()
+        self.vScrollBar.setOrientation(Qt.Vertical)
+        self.setVerticalScrollBar(self.vScrollBar)
+        self.vScrollBar.MoveEvent.connect(self.OnActionTriggered)
+        InstallTouchScroll(self, [self.vScrollBar], onTouchSettled=self._OnTouchSettled)
 
         self.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
         self.verticalScrollBar().setSingleStep(30)
@@ -56,24 +45,36 @@ class BaseListWidget(QListWidget, QtTaskBase):
         if self.page >= self.pages:
             return
         if v >= self.verticalScrollBar().maximum():
-            if Setting.IsGrabGesture.value:
-                QScroller.ungrabGesture(self)
-
-            self.ClearWheelEvent()
-            self.isLoadingPage = True
-            if self.LoadCallBack:
-                self.LoadCallBack()
-
-            if Setting.IsGrabGesture.value:
-                QScroller.grabGesture(self, QScroller.ScrollerGestureType.LeftMouseButtonGesture)
+            self.RequestNextPage()
 
     # def event(self, e) -> bool:
     #     print(e)
     #     return QListWidget.event(self, e)
 
+    def _OnTouchSettled(self):
+        sb = self.verticalScrollBar()
+        if sb is not None and sb.maximum() > 0:
+            self.ValueChange(sb.value())
+
     def ClearWheelEvent(self):
-        pass
-        # self.vScrollBar.stop()
+        if self.vScrollBar:
+            self.vScrollBar.Stop()
+        StopTouchScroll(self)
+
+    def hideEvent(self, event):
+        self.ClearWheelEvent()
+        QListWidget.hideEvent(self, event)
+
+    def showEvent(self, event):
+        QListWidget.showEvent(self, event)
+        self.updateEditorGeometries()
+        if self.vScrollBar:
+            self.vScrollBar.Stop()
+
+    def scrollContentsBy(self, dx: int, dy: int) -> None:
+        QListWidget.scrollContentsBy(self, dx, dy)
+        if not self.isVisible() and (dx != 0 or dy != 0):
+            self.updateEditorGeometries()
 
     def SetWheelStatus(self, status):
         self.wheelStatus = status
@@ -81,28 +82,25 @@ class BaseListWidget(QListWidget, QtTaskBase):
     def wheelEvent(self, arg__1) -> None:
         if not self.wheelStatus:
             return
-        if Setting.IsGrabGesture.value:
-            return QListWidget.wheelEvent(self, arg__1)
-            # self.verticalScrollBar().setValue(-arg__1.angleDelta().y())
-            # return
-
         if self.vScrollBar:
-            self.vScrollBar.ScrollValue(-arg__1.angleDelta().y())
+            HandleWheelScroll(arg__1, self.vScrollBar, area=self, orientation=Qt.Orientation.Vertical)
         else:
-            print(self.verticalScrollMode())
-            print(self.verticalScrollBar().singleStep())
             return QListWidget.wheelEvent(self, arg__1)
 
     def OnActionTriggered(self):
-        if self.isLoadingPage:
-            return
-        if self.page >= self.pages:
-            return
         if self.verticalScrollBar().sliderPosition() == self.verticalScrollBar().maximum():
-            self.ClearWheelEvent()
-            self.isLoadingPage = True
-            if self.LoadCallBack:
-                self.LoadCallBack()
+            self.RequestNextPage()
+
+    def RequestNextPage(self):
+        if self.isLoadingPage or self.page >= self.pages or not self.LoadCallBack:
+            return
+        self.ClearWheelEvent()
+        self.isLoadingPage = True
+        try:
+            self.LoadCallBack()
+        except Exception:
+            self.isLoadingPage = False
+            raise
 
     def UpdatePage(self, page, pages):
         self.page = page
@@ -119,12 +117,17 @@ class BaseListWidget(QListWidget, QtTaskBase):
         return Str.GetStr(Str.Page) + ": " + str(self.page) + "/" + str(self.pages)
 
     def clear(self) -> None:
-        QListWidget.clear(self)
-
-        # 防止异步加载时，信息错乱
-        self.ClearTask()
-        if self.vScrollBar:
-            self.vScrollBar.ResetValue(0)
+        wasLoading = self.isLoadingPage
+        self.isLoadingPage = True
+        try:
+            self.ClearWheelEvent()
+            QListWidget.clear(self)
+            # 防止清空列表引起的滚动事件请求下一页。
+            self.ClearTask()
+            if self.vScrollBar:
+                self.vScrollBar.ResetValue(0)
+        finally:
+            self.isLoadingPage = wasLoading
 
     def mousePressEvent(self, event: QMouseEvent):
         if event.button() == Qt.ForwardButton:

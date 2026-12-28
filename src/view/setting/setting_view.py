@@ -50,9 +50,10 @@ class SettingView(QtWidgets.QWidget, Ui_SettingNew):
         self._ConnectSettingBindings()
         for setting, button in self._modelBindings:
             button.setText(setting.setV)
+            button.setToolTip(self._FormatModelButtonTooltip(setting.setV))
 
         self.generalButton.clicked.connect(partial(self.MoveToLabel, self.generalLabel))
-        # self.prefetchButton.clicked.connect(partial(self.MoveToLabel, self.prefetchLabel))
+        self.prefetchButton.clicked.connect(partial(self.MoveToLabel, self.prefetchLabel))
         # self.readButton.clicked.connect(partial(self.MoveToLabel, self.readLabel))
         self.proxyButton.clicked.connect(partial(self.MoveToLabel, self.proxyLabel))
         self.waifu2xButton.clicked.connect(partial(self.MoveToLabel, self.waifu2xLabel))
@@ -60,11 +61,24 @@ class SettingView(QtWidgets.QWidget, Ui_SettingNew):
 
         self.setDirButton.clicked.connect(self.SelectSavePath)
         self.setLogDirButton.clicked.connect(self.SelectSaveLogPath)
+        self.setModelPathButton.clicked.connect(self.SelectSrModelPath)
+        self.openModelPathButton.clicked.connect(self.OpenSrModelPath)
+        self.downloadModelButton.clicked.connect(self.OpenSrModelDownloadUrl)
+        self.downloadModelButton.setToolTip(config.SrModelDownloadUrl)
+        self.editReadRulesButton.clicked.connect(partial(self.OpenSrRuleEditor, "look"))
+        self.editDownRulesButton.clicked.connect(partial(self.OpenSrRuleEditor, "download"))
         self.openDownloadDir.clicked.connect(partial(self.OpenDir, self.downloadDir))
-        self.openChatDir.clicked.connect(partial(self.OpenDir, self.chatDir))
         self.openCacheDir.clicked.connect(partial(self.OpenDir, self.cacheDir))
         self.openWaifu2xDir.clicked.connect(partial(self.OpenDir, self.waifu2xDir))
         self.openLogDir.clicked.connect(partial(self.OpenDir, self.logLabel))
+
+        # 隐藏 JMComic 不使用的 PicACG 专属选项
+        if hasattr(self, "coverLvBox") and self.coverLvBox.parentWidget() is not None:
+            self.coverLvBox.hide()
+        if hasattr(self, "crossChapterPrefetch"):
+            self.crossChapterPrefetch.hide()
+        if hasattr(self, "crossChapterPrefetchHelp"):
+            self.crossChapterPrefetchHelp.hide()
 
         self.openProxy.clicked.connect(QtOwner().OpenProxy)
         # TODO
@@ -83,19 +97,11 @@ class SettingView(QtWidgets.QWidget, Ui_SettingNew):
             label.setAttribute(Qt.WA_Hover, True)
             label.installEventFilter(self)
 
-        if Setting.IsGrabGesture.value:
-            QScroller.grabGesture(self.scrollArea, QScroller.LeftMouseButtonGesture)
-            propertiesOne = QScroller.scroller(self).scrollerProperties()
-            propertiesOne.setScrollMetric(QScrollerProperties.MousePressEventDelay, 0)
-            propertiesOne.setScrollMetric(QScrollerProperties.VerticalOvershootPolicy,
-                                          QScrollerProperties.OvershootAlwaysOff)
-            propertiesOne.setScrollMetric(QScrollerProperties.HorizontalOvershootPolicy,
-                                          QScrollerProperties.OvershootAlwaysOff)
-            QScroller.scroller(self.scrollArea).setScrollerProperties(propertiesOne)
-
         self._settingControlsReady = True
         self.diskRefreshButton.clicked.connect(self.StartUpdateDiskCache)
         self.InitBackupSection()
+        self.UpdateSrModelPathStatus()
+        self.UpdateSrRuleSummary()
         #     QScroller.grabGesture(self.scrollArea, QScroller.LeftMouseButtonGesture)
 
     def InitBackupSection(self):
@@ -154,6 +160,8 @@ class SettingView(QtWidgets.QWidget, Ui_SettingNew):
         .db 文件用 SQLite backup API 取一致性快照，不复制正在写入的裸文件。
         """
         import zipfile
+        from server.state_db import StateDbWorker
+        StateDbWorker().CheckpointAll()
         tmpPath = path + ".tmp"
         count = 0
         try:
@@ -245,6 +253,9 @@ class SettingView(QtWidgets.QWidget, Ui_SettingNew):
         """把解压好的文件替换到位；任一步失败，回滚所有已替换的文件"""
         import shutil
         import sqlite3
+        from server.state_db import StateDbWorker
+        StateDbWorker().CheckpointAll()
+        StateDbWorker().CloseAll()
         fileMap = self.GetBackupFileMap()
         backups = {}
         created = []
@@ -286,6 +297,13 @@ class SettingView(QtWidgets.QWidget, Ui_SettingNew):
                                     pass
                 else:
                     shutil.copyfile(tmpPath, destPath)
+                if name.endswith(".db"):
+                    for sidecar in (destPath + "-wal", destPath + "-shm"):
+                        if os.path.isfile(sidecar):
+                            try:
+                                os.remove(sidecar)
+                            except OSError:
+                                pass
         except Exception:
             for destPath in created:
                 try:
@@ -337,15 +355,15 @@ class SettingView(QtWidgets.QWidget, Ui_SettingNew):
             QtOwner().ShowErrOne("导入配置失败：{}".format(es))
             return
         try:
-            from PySide6.QtWidgets import QMessageBox
-            ret = QMessageBox.question(
+            from component.dialog.bika_message_dialog import BikaMessageDialog
+            ok = BikaMessageDialog.Confirm(
                 self, "导入配置",
                 "导入会覆盖当前配置，程序需要重启。\n\n"
                 "注意：压缩包只含配置和记录（账号、收藏、下载清单等），"
                 "不含漫画文件本身；如果原来的下载目录在这台电脑上不存在，"
                 "导入后请到「下载与缓存」里重新选择。\n\n是否继续？",
-                QMessageBox.Yes | QMessageBox.No)
-            if ret != QMessageBox.Yes:
+            )
+            if not ok:
                 return
             self.RestoreConfig(extracted)
             QtOwner().ShowMsgOne("已导入 {} 个配置文件，请重启程序后生效".format(len(extracted)))
@@ -406,20 +424,21 @@ class SettingView(QtWidgets.QWidget, Ui_SettingNew):
             BindRadio(Setting.ShowCloseType, self.showCloseButtonGroup, (self.showCloseButton0, self.showCloseButton1)),
             BindCheck(Setting.IsUseScaleFactor, self.mainScaleBox),
             BindCheck(Setting.IsUpdate, self.checkBox_IsUpdate),
-            # BindCheck(Setting.ChatProxy, self.chatProxy),
+            BindCheck(Setting.IsNotShowCloseTip, self.notShowCloseTipBox),
             BindCheck(Setting.IsOpenWaifu, self.readCheckBox),
+            BindCheck(Setting.LookUseSrRules, self.readUseRulesCheck, self.UpdateSrRuleSummary),
             BindCheck(Setting.PreDownWaifu2x, self.preDownWaifu2x),
             BindCheck(Setting.CoverIsOpenWaifu, self.coverCheckBox),
             BindCheck(Setting.DownloadAuto, self.downAuto),
+            BindCheck(Setting.DownloadUseSrRules, self.downUseRulesCheck, self.UpdateSrRuleSummary),
             BindCheck(Setting.IsOpenOpenGL, self.openglBox),
-            # BindCheck(Setting.CrossChapterPrefetch, self.crossChapterPrefetch),
             BindCheck(Setting.PrefetchWholeChapter, self.prefetchWholeChapter),
-            BindCheck(Setting.IsGrabGesture, self.grabGestureBox),
             BindCheck(Setting.IsOpenMemCache, self.openMemBox, lambda: self._UpdateTaskCacheSetting()),
             BindCheck(Setting.IsOpenDiskCache, self.openDiskBox, lambda: self._UpdateTaskCacheSetting()),
             BindLine(Setting.HttpProxy, self.httpEdit),
             BindLine(Setting.Sock5Proxy, self.sockEdit),
-            # BindIndex(Setting.DownloadCoverLv, self.coverLvBox),
+            BindLine(Setting.Waifu2xModelPath, self.waifu2xModelPathEdit, after_save=self._OnSrModelPathChanged),
+            BindIndex(Setting.DialogButtonStyle, self.dialogButtonStyleBox),
             BindIndex(Setting.Waifu2xCpuCore, self.threadSelect,
                       lambda value: self._SetIndexChoice(self.threadSelect, value, config.UseCpuNum)),
             BindIndex(Setting.TitleLine, self.titleLineBox),
@@ -496,7 +515,103 @@ class SettingView(QtWidgets.QWidget, Ui_SettingNew):
     def _SaveModelSelection(self, setting, button, modelName):
         setting.SetValue(modelName)
         button.setText(modelName)
+        button.setToolTip(self._FormatModelButtonTooltip(modelName))
         return modelName
+
+    @staticmethod
+    def _FormatModelButtonTooltip(modelName):
+        from tools.sr_models import SrModelManager
+        meta = SrModelManager.GetModelMeta(modelName)
+        if meta is None:
+            return modelName or ""
+        avail = SrModelManager.IsModelFilesAvailable(meta)
+        status = "本地权重已就绪" if avail else "未检测到本地权重文件"
+        return "{} ({}, {}x, {}, {})\n{}\n{}".format(
+            meta.display_name, meta.series, meta.scale, meta.denoise, meta.speed, status, meta.description
+        )
+
+    def _UpdateModelButtonTooltips(self):
+        for setting, button in self._modelBindings:
+            button.setToolTip(self._FormatModelButtonTooltip(setting.setV))
+
+    def _OnSrModelPathChanged(self):
+        from tools.sr_models import SrModelManager
+        SrModelManager.ApplyModelPath()
+        self.UpdateSrModelPathStatus()
+        self._UpdateModelButtonTooltips()
+        self.UpdateSrRuleSummary()
+
+    def OpenSrRuleEditor(self, scene="look"):
+        QtOwner().OpenSrRuleEditor(scene=scene, callBack=self._OnSrRulesSaved)
+
+    def _OnSrRulesSaved(self, scene="look"):
+        self.UpdateSrRuleSummary()
+        QtOwner().ShowMsgOne(Str.GetStr(Str.SaveSuc))
+
+    def UpdateSrRuleSummary(self):
+        if not hasattr(self, "editReadRulesButton"):
+            return
+        look_enabled = bool(Setting.LookUseSrRules.value)
+        self.editReadRulesButton.setEnabled(look_enabled)
+        down_enabled = bool(Setting.DownloadUseSrRules.value)
+        self.editDownRulesButton.setEnabled(down_enabled)
+        owner = QtOwner().owner
+        if owner is not None and getattr(owner, "readView", None) is not None:
+            qt_tool = getattr(owner.readView, "qtTool", None)
+            if qt_tool is not None and hasattr(qt_tool, "SyncSrRuleModeUi"):
+                qt_tool.SyncSrRuleModeUi()
+
+    def SelectSrModelPath(self):
+        from tools.sr_models import SrModelManager
+        start_dir = Setting.Waifu2xModelPath.value or SrModelManager.GetEffectiveModelPath() or ""
+        url = QFileDialog.getExistingDirectory(self, Str.GetStr(Str.SelectFold), start_dir)
+        if url:
+            url = os.path.normpath(url)
+            with self._BlockSettingSignals():
+                self.waifu2xModelPathEdit.setText(url)
+            self._SaveSettingValue(Setting.Waifu2xModelPath, url, self._OnSrModelPathChanged)
+
+    def OpenSrModelPath(self):
+        from tools.sr_models import SrModelManager
+        target = SrModelManager.GetEffectiveModelPath() or SrModelManager.GetDefaultPackageModelPath()
+        if target and os.path.isdir(target):
+            QDesktopServices.openUrl(QUrl.fromLocalFile(target))
+        else:
+            QtOwner().ShowErrOne("模型目录不存在，请先选择有效的 models 文件夹")
+
+    def OpenSrModelDownloadUrl(self):
+        QDesktopServices.openUrl(QUrl(config.SrModelDownloadUrl))
+
+    def UpdateSrModelPathStatus(self):
+        if not hasattr(self, "modelPathStatusLabel"):
+            return
+        from tools.sr_models import SrModelManager
+        effective = SrModelManager.GetEffectiveModelPath()
+        avail, total = SrModelManager.CountAvailableModels(effective)
+        if effective:
+            if not os.path.isdir(effective):
+                text = "目录不存在：{}".format(effective)
+                role = "danger"
+            elif avail > 0:
+                text = "已检测到 {}/{} 个可用模型（目录：{}）".format(avail, total, effective)
+                role = "success"
+            else:
+                text = "未在目录中检测到有效模型文件（需包含 waifu2x / janai 等子目录）：{}".format(effective)
+                role = "warning"
+        else:
+            if avail > 0:
+                text = "使用默认路径，已检测到 {}/{} 个可用模型".format(avail, total)
+                role = "success"
+            else:
+                text = "尚未配置模型目录，请下载模型包并选择 models 文件夹"
+                role = "warning"
+        self.modelPathStatusLabel.setText(text)
+        if self.modelPathStatusLabel.property("role") != role:
+            self.modelPathStatusLabel.setProperty("role", role)
+            style = self.modelPathStatusLabel.style()
+            if style is not None:
+                style.unpolish(self.modelPathStatusLabel)
+                style.polish(self.modelPathStatusLabel)
 
     def SwitchCurrent(self, **kwargs):
         self.InitSetting()
@@ -734,7 +849,6 @@ class SettingView(QtWidgets.QWidget, Ui_SettingNew):
         if not url:
             url = "./"
         self.downloadDir.setText(os.path.join(url, config.SavePathDir))
-        self.chatDir.setText(os.path.join(Setting.GetCachePath(), config.ChatSavePath))
         self.cacheDir.setText(Setting.GetCachePath())
         self.waifu2xDir.setText(os.path.join(Setting.GetCachePath(), config.Waifu2xPath))
 

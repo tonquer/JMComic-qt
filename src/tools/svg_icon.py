@@ -139,6 +139,7 @@ _SVG_PATHS: dict[str, str] = {
         'a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09 '
         'a1.65 1.65 0 0 0-1.51 1z" fill="none" stroke="{color}" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/>'
     ),
+    # 侧边栏折叠
     # 作者更新（人像 + 铃铛提示点）
     "user_bell": (
         '<circle cx="10" cy="8" r="3.6" fill="none" stroke="{color}" stroke-width="1.85"/>'
@@ -147,10 +148,40 @@ _SVG_PATHS: dict[str, str] = {
         '<path d="M16 19.5h5.5c-.7-.7-1-1.6-1-2.6v-1.2a2 2 0 0 0-3.5-1.3 2 2 0 0 0-.5 1.3v1.2c0 1-.3 1.9-1 2.6z'
         'M17.8 21.2h1.9" fill="none" stroke="{color}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>'
     ),
-    # 侧边栏折叠
     "sidebar": (
         '<rect x="3.5" y="4.5" width="17" height="15" rx="2" fill="none" stroke="{color}" stroke-width="1.85"/>'
         '<path d="M9 4.5v15" fill="none" stroke="{color}" stroke-width="1.85"/>'
+    ),
+    # 排行榜（PicACG）
+    "rank": (
+        '<path d="M8 21h8M12 17v4M7 4h10v5a5 5 0 0 1-10 0V4z" '
+        'fill="none" stroke="{color}" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/>'
+        '<path d="M7 6H4.5a1 1 0 0 0-1 1v1.5a3 3 0 0 0 3.5 3M17 6h2.5a1 1 0 0 1 1 1v1.5a3 3 0 0 1-3.5 3" '
+        'fill="none" stroke="{color}" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/>'
+    ),
+    # 游戏区（PicACG）
+    "game": (
+        '<rect x="2.5" y="6.5" width="19" height="11" rx="4.5" fill="none" stroke="{color}" stroke-width="1.85"/>'
+        '<path d="M7.5 10v4M5.5 12h4" fill="none" stroke="{color}" stroke-width="1.85" stroke-linecap="round"/>'
+        '<circle cx="15.5" cy="10.8" r="1" fill="{color}"/>'
+        '<circle cx="17.5" cy="13.2" r="1" fill="{color}"/>'
+    ),
+    # 讨论区（PicACG）
+    "forum": (
+        '<path d="M4 5.5A1.5 1.5 0 0 1 5.5 4h13A1.5 1.5 0 0 1 20 5.5v9A1.5 1.5 0 0 1 18.5 16H9l-5 4V5.5z" '
+        'fill="none" stroke="{color}" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/>'
+        '<path d="M8 8.5h8M8 12h5" fill="none" stroke="{color}" stroke-width="1.85" stroke-linecap="round"/>'
+    ),
+    # 点赞爱心（PicACG BookInfoView starButton）
+    "heart": (
+        '<path d="M12 20.5s-7-4.5-8.8-9.2C2 8.1 4.1 4.5 7.6 4.5c2 0 3.6 1.1 4.4 2.6.8-1.5 2.4-2.6 4.4-2.6 '
+        '3.5 0 5.6 3.6 4.4 6.8C19 16 12 20.5 12 20.5z" '
+        'fill="none" stroke="{color}" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/>'
+    ),
+    "heart_filled": (
+        '<path d="M12 20.5s-7-4.5-8.8-9.2C2 8.1 4.1 4.5 7.6 4.5c2 0 3.6 1.1 4.4 2.6.8-1.5 2.4-2.6 4.4-2.6 '
+        '3.5 0 5.6 3.6 4.4 6.8C19 16 12 20.5 12 20.5z" '
+        'fill="{color}" stroke="{color}" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/>'
     ),
 }
 

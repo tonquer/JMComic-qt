@@ -5,7 +5,7 @@ from tools.log import Log
 from tools.status import Status
 from tools.str import Str
 from tools.tool import ToolUtil
-from view.download.download_db import DownloadDb
+from view.download.download_db import DownloadDb, SnapshotDownloadEps, SnapshotDownloadTask
 from view.download.download_item import DownloadItem
 
 
@@ -18,6 +18,8 @@ class DownloadStatus(QtTaskBase):
         self.downloadDict : dict[int, DownloadItem] = {}  # bookId ：downloadInfo
         self.convertList = []
         self.convertingList = []
+        self._dirtyTasks = set()
+        self._dbFlushTimer = None
 
     def SetNewStatus(self, task: DownloadItem, status, statusMsg=""):
         if status == task.status:
@@ -121,15 +123,47 @@ class DownloadStatus(QtTaskBase):
     def UpdateTableItem(self, task):
         return
 
-    def UpdateTaskDB(self, task):
+    def _CollectDirtySnapshots(self, tasks):
+        taskSnaps = []
+        epsSnaps = []
+        for task in tasks:
+            if not isinstance(task, DownloadItem):
+                continue
+            if task.dirty:
+                task.dirty = False
+                taskSnaps.append(SnapshotDownloadTask(task))
+            for info in task.epsInfo.values():
+                if info.dirty:
+                    info.dirty = False
+                    epsSnaps.append(SnapshotDownloadEps(info))
+        return taskSnaps, epsSnaps
+
+    def FlushDirtyTasksToDB(self):
+        if self._dbFlushTimer is not None and self._dbFlushTimer.isActive():
+            self._dbFlushTimer.stop()
+        if not self._dirtyTasks:
+            return
+        tasks = list(self._dirtyTasks)
+        self._dirtyTasks.clear()
+        taskSnaps, epsSnaps = self._CollectDirtySnapshots(tasks)
+        if taskSnaps or epsSnaps:
+            self.db.SaveBatchSnapshotsAsync(taskSnaps, epsSnaps)
+
+    def UpdateTaskDB(self, task, immediate=False):
         assert isinstance(task, DownloadItem)
-        if task.dirty:
-            task.dirty = False
-            self.db.AddDownloadDB(task)
-        for info in task.epsInfo.values():
-            if info.dirty:
-                info.dirty = False
-                self.db.AddDownloadEpsDB(info)
+        hasDirty = task.dirty or any(info.dirty for info in task.epsInfo.values())
+        if not hasDirty:
+            return
+        isActive = (task.status == task.Downloading) or (task.convertStatus == task.Converting)
+        if immediate or not isActive or self._dbFlushTimer is None:
+            self._dirtyTasks.discard(task)
+            taskSnaps, epsSnaps = self._CollectDirtySnapshots((task,))
+            if taskSnaps or epsSnaps:
+                self.db.SaveBatchSnapshotsAsync(taskSnaps, epsSnaps)
+        else:
+            self._dirtyTasks.add(task)
+            if not self._dbFlushTimer.isActive():
+                self._dbFlushTimer.start()
 
     def TimeOutHandler(self):
         downloadNum = max(1, Setting.MultiNum.value)
@@ -246,7 +280,7 @@ class DownloadStatus(QtTaskBase):
                 task.lastSize = 0
                 self.AddDownloadBook(task.bookId, epsId, index, self.DownloadStCallBack, self.DownloadCallBack, self.DownloadCompleteCallBack, task.bookId, savePath=savePath, cleanFlag=task.cleanFlag, isInit=isInit)
             self.UpdateTableItem(task)
-            self.UpdateTaskDB(task)
+            self.UpdateTaskDB(task, immediate=(newStatus != task.Downloading))
         elif msg == Str.SpacePic:
             newStatus = task.DownloadFailCallBack()
             self.SetNewStatus(task, newStatus)
@@ -257,10 +291,26 @@ class DownloadStatus(QtTaskBase):
                                      self.DownloadCompleteCallBack, task.bookId, savePath=savePath,
                                      cleanFlag=task.cleanFlag, isInit=isInit)
             self.UpdateTableItem(task)
-            self.UpdateTaskDB(task)
+            self.UpdateTaskDB(task, immediate=(newStatus != task.Downloading))
         else:
             self.SetNewStatus(task, task.Error)
         return
+
+    @staticmethod
+    def _ResolveDownloadBookMeta(task):
+        categories = list(getattr(task, "categories", None) or [])
+        tags = list(getattr(task, "tags", None) or [])
+        if not categories and not tags and getattr(task, "bookId", ""):
+            from tools.book import BookMgr
+            bookInfo = BookMgr().GetBook(task.bookId)
+            if bookInfo is not None:
+                categories = list(getattr(bookInfo, "categories", None) or [])
+                tags = list(getattr(bookInfo, "tags", None) or [])
+                if categories:
+                    task.categories = categories
+                if tags:
+                    task.tags = tags
+        return categories, tags
 
     def StartItemConvert(self, task):
         assert isinstance(task, DownloadItem)
@@ -269,12 +319,18 @@ class DownloadStatus(QtTaskBase):
         if newStatus != task.Converting:
             return
         loadPath, savePath = task.GetConvertPath()
-        otherParams = {"bookId": task.bookId, "type": "download"}
+        categories, tags = self._ResolveDownloadBookMeta(task)
+        otherParams = {
+            "bookId": task.bookId,
+            "type": "download",
+            "categories": categories,
+            "tags": tags,
+        }
         self.AddConvertTaskByPath(loadPath, savePath, self.AddItemConvertBack, task.bookId, cleanFlag=task.cleanFlag, otherParams=otherParams)
         self.UpdateTaskDB(task)
         return
 
-    def AddItemConvertBack(self, data, st, backParam, tick):
+    def AddItemConvertBack(self, data, st, backParam, tick, modelIndex=0):
         task = self.downloadDict.get(backParam)
         if not task:
             return
@@ -287,10 +343,15 @@ class DownloadStatus(QtTaskBase):
             self.SetNewCovertStatus(task, newState)
             if newState == task.Converting:
                 loadPath, savePath = task.GetConvertPath()
-
-                otherParams = {"bookId": task.bookId, "type": "download"}
+                categories, tags = self._ResolveDownloadBookMeta(task)
+                otherParams = {
+                    "bookId": task.bookId,
+                    "type": "download",
+                    "categories": categories,
+                    "tags": tags,
+                }
                 self.AddConvertTaskByPath(loadPath, savePath, self.AddItemConvertBack, task.bookId, cleanFlag=task.cleanFlag, otherParams=otherParams)
             self.UpdateTableItem(task)
-            self.UpdateTaskDB(task)
+            self.UpdateTaskDB(task, immediate=(newState != task.Converting))
         else:
             self.SetNewCovertStatus(task, task.Error, st)

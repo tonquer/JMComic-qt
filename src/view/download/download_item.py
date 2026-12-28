@@ -29,6 +29,8 @@ class DownloadItem(QtTaskBase):
         self.title = ""              # 标题
         self.tick = int(time.time())                #
         self.author = ""              # 作者名
+        self.categories = []         # 分类
+        self.tags = []               # 标签
         self.savePath = ""           # 保存路径
         self.convertPath = ""        # Waifu2x路径
         self.status = self.Pause       # 状态
@@ -135,6 +137,17 @@ class DownloadItem(QtTaskBase):
             epsInfo.epsId = self.curDownloadEpsId
             self.epsInfo[self.curDownloadEpsId] = epsInfo
         return epsInfo
+
+    def IsSpaceEps(self, epsId):
+        epsInfo = self.epsInfo.get(epsId)
+        if not epsInfo:
+            return False
+        if self.curDownloadEpsId in self.epsIds:
+            curIndex = self.epsIds.index(self.curDownloadEpsId)
+            needIndex = self.epsIds.index(epsId)
+            if curIndex > needIndex:
+                return not epsInfo.isDownloadComplete()
+        return False
 
     def IsEpsComplete(self, epsId):
         epsInfo = self.epsInfo.get(epsId)

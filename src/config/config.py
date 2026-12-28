@@ -34,14 +34,16 @@ Waifu2xVersion = "2.0.1"
 LoginUserName = ""
 
 
-# waifu2x
+# 超分
 CloseWaifu2x = False
 CanWaifu2x = True
+CanSrCodec = False
 ErrorMsg = ""
 
 Encode = 0             # 当前正在使用的索引
 UseCpuNum = 0
 EncodeGpu = ""
+SrModelPath = ""       # 当前生效的超分模型根目录
 
 Waifu2xPath = "waifu2x"
 
@@ -50,8 +52,9 @@ IsTips = 1
 # 代理与分流相关
 ProxyUrl1 = "https://github.com/tonquer/picacg-qt/discussions/48"
 
-# Waifu2x相关
+# 超分相关
 Waifu2xUrl = "https://github.com/tonquer/picacg-qt/discussions/76"
+SrModelDownloadUrl = "https://github.com/moecodelab/sr-ncnn-vulkan-models"
 
 # ISSUES
 Issues1 = "https://github.com/tonquer/JMComic-qt/issues"

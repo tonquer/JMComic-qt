@@ -2,7 +2,7 @@ import base64
 import pickle
 
 from PySide6.QtCore import QUrl, Qt, QTimer
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtGui import QDesktopServices, QPixmap
 from PySide6.QtWidgets import QWidget, QMessageBox
 
 from config import config
@@ -25,6 +25,11 @@ class HelpView(QWidget, Ui_Help, QtTaskBase):
         Ui_Help.__init__(self)
         QtTaskBase.__init__(self)
         self.setupUi(self)
+        helpPixmap = QPixmap(":/png/icon/bika_help.png")
+        if not helpPixmap.isNull():
+            helpPixmap.setDevicePixelRatio(2.0)
+            self.label.setPixmap(helpPixmap)
+            self.label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         # self.dbUpdateUrl = [config.DatabaseUpdate2, config.DatabaseUpdate]
         # self.dbUpdateDbUrl = [config.DatabaseDownload2, config.DatabaseDownload]
         self.curIndex = 0

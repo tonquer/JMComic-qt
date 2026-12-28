@@ -1,161 +1,253 @@
-import json
 import os.path
+from contextlib import closing
 
-from PySide6.QtSql import QSqlDatabase, QSqlQuery
-import sqlite3
 from config.setting import Setting
+from server.state_db import AsyncSqliteDb
 from task.task_local import LocalData
 from tools.log import Log
-from view.download.download_item import DownloadItem, DownloadEpsItem
 
 
-class LocalReadDb(object):
-    def __init__(self):
-        self.db = sqlite3.connect(os.path.join(Setting.GetStatePath(), "local_read.db"), check_same_thread=False)
-        self.cur = self.db.cursor()
+_SQL_UPSERT_LOCAL_BOOK = (
+    "INSERT INTO local_book(id, title, file, path, cover, epsId, isZipFile, lastIndex, lastEpsId, "
+    "addTime, lastReadTime, picCnt, main_id) "
+    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+    "ON CONFLICT(id) DO UPDATE SET lastIndex=?, file=?, path=?, lastEpsId=?, addTime=?, "
+    "lastReadTime=?, picCnt=?, cover=?"
+)
 
-        sql = """\
-            create table if not exists local_book(\
-            id varchar primary key,\
-            title varchar,\
-            file varchar,\
-            path varchar,\
-            cover varchar,\
-            category varchar,\
-            epsId int,\
-            isZipFile int,\
-            lastIndex int,\
-            lastEpsId int,\
-            addTime int,\
-            lastReadTime int,\
-            picCnt int,\
-            pic varchar,\
-            main_id varchar\
-            )\
+
+def SnapshotLocalData(info):
+    assert isinstance(info, LocalData)
+    return (
+        str(info.id), str(info.title or ""), str(info.file or ""), str(info.path or ""),
+        str(info.cover or ""), int(info.epsId), int(bool(info.isZipFile)),
+        int(info.lastIndex), int(info.lastEpsId), int(info.addTime),
+        int(info.lastReadTime), int(info.picCnt), str(info.main_id or info.id),
+        int(info.lastIndex), str(info.file or ""), str(info.path or ""),
+        int(info.lastEpsId), int(info.addTime), int(info.lastReadTime),
+        int(info.picCnt), str(info.cover or ""),
+    )
+
+
+def SnapshotLocalBookWithEps(info):
+    rows = [SnapshotLocalData(info)]
+    for epsInfo in info.eps:
+        rows.append(SnapshotLocalData(epsInfo))
+    return rows
+
+
+class LocalReadDb(AsyncSqliteDb):
+    def __init__(self, dbPath=None):
+        if dbPath is None:
+            dbPath = os.path.join(Setting.GetStatePath(), "local_read.db")
+        AsyncSqliteDb.__init__(self, dbPath)
+
+    def _InitSchema(self, conn):
+        conn.execute(
             """
-        try:
-            suc = self.db.execute(sql)
-        except Exception as es:
-            Log.Error(es)
-
-        sql = """\
-            create table if not exists local_category(\
-            category varchar,\
-            book_id varchar,\
-            unique(category,book_id)
-            )\
-            """
-        # sql = "drop table local_category;"
-        try:
-            suc = self.db.execute(sql)
-        except Exception as es:
-            Log.Error(es)
-
-    def DelCategory(self, category):
-        sql = "delete from local_category where category='{}'".format(self.GetSaveStr(category))
-        suc = self.cur.execute(sql)
-        self.cur.execute("COMMIT")
-        return
-
-    def DelBookCategory(self, bookID):
-        sql = "delete from local_category where book_id='{}'".format(bookID)
-        suc = self.cur.execute(sql)
-        self.cur.execute("COMMIT")
-
-    def AddCategory(self, category, bookId=""):
-        try:
-            sql = "INSERT INTO local_category(category, book_id) values ('{}', '{}')".format(self.GetSaveStr(category), bookId)
-            suc = self.cur.execute(sql)
-            self.cur.execute("COMMIT")
-        except Exception as es:
-            Log.Error(es)
-        return
-
-    def LoadCategory(self):
-        suc = self.cur.execute(
-            """
-            select category, book_id  from local_category
+            create table if not exists local_book(
+            id varchar primary key,
+            title varchar,
+            file varchar,
+            path varchar,
+            cover varchar,
+            category varchar,
+            epsId int,
+            isZipFile int,
+            lastIndex int,
+            lastEpsId int,
+            addTime int,
+            lastReadTime int,
+            picCnt int,
+            pic varchar,
+            main_id varchar
+            )
             """
         )
-        categoryBook = {}
-        bookCategory = {}
-        for query in self.cur.fetchall():
-            category = query[0]
-            book_id = query[1]
-            data = bookCategory.setdefault(book_id, [])
-            data.append(category)
-
-            data2 = categoryBook.setdefault(category, [])
-            data2.append(book_id)
-
-        return categoryBook, bookCategory
+        conn.execute(
+            """
+            create table if not exists local_category(
+            category varchar,
+            book_id varchar,
+            unique(category,book_id)
+            )
+            """
+        )
+        conn.execute("create index if not exists idx_local_book_main_id on local_book(main_id)")
+        conn.execute("create index if not exists idx_local_category_book_id on local_category(book_id)")
 
     def GetSaveStr(self, name):
         return name.replace("'", "''")
 
+    @staticmethod
+    def _DelCategoryImpl(conn, category):
+        with conn:
+            conn.execute("DELETE FROM local_category WHERE category=?", (category,))
+        return True
+
+    def DelCategory(self, category):
+        self.RunSync(lambda conn: self._DelCategoryImpl(conn, str(category)))
+
+    def DelCategoryAsync(self, category, callback=None):
+        cat = str(category)
+        self.Submit(lambda conn: self._DelCategoryImpl(conn, cat), callback=callback)
+
+    @staticmethod
+    def _DelBookCategoryImpl(conn, bookId):
+        with conn:
+            conn.execute("DELETE FROM local_category WHERE book_id=?", (bookId,))
+        return True
+
+    def DelBookCategory(self, bookID):
+        self.RunSync(lambda conn: self._DelBookCategoryImpl(conn, str(bookID)))
+
+    def DelBookCategoryAsync(self, bookID, callback=None):
+        bid = str(bookID)
+        self.Submit(lambda conn: self._DelBookCategoryImpl(conn, bid), callback=callback)
+
+    @staticmethod
+    def _AddCategoryImpl(conn, category, bookId):
+        with conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO local_category(category, book_id) VALUES (?, ?)",
+                (category, bookId),
+            )
+        return True
+
+    def AddCategory(self, category, bookId=""):
+        self.RunSync(lambda conn: self._AddCategoryImpl(conn, str(category), str(bookId)))
+
+    def AddCategoryAsync(self, category, bookId="", callback=None):
+        cat = str(category)
+        bid = str(bookId)
+        self.Submit(lambda conn: self._AddCategoryImpl(conn, cat, bid), callback=callback)
+
+    @staticmethod
+    def _MoveBooksCategoryImpl(conn, bookIds, categories):
+        with conn:
+            for bookId in bookIds:
+                conn.execute("DELETE FROM local_category WHERE book_id=?", (bookId,))
+                if categories:
+                    conn.executemany(
+                        "INSERT OR IGNORE INTO local_category(category, book_id) VALUES (?, ?)",
+                        [(cat, bookId) for cat in categories],
+                    )
+        return True
+
+    def MoveBooksCategoryAsync(self, bookIds, categoryList, callback=None):
+        ids = tuple(str(b) for b in bookIds)
+        cats = tuple(str(c) for c in categoryList)
+        if not ids:
+            return
+        self.Submit(lambda conn: self._MoveBooksCategoryImpl(conn, ids, cats), callback=callback)
+
+    @staticmethod
+    def _LoadCategoryImpl(conn):
+        with closing(conn.execute("SELECT category, book_id FROM local_category")) as cur:
+            rows = cur.fetchall()
+        categoryBook = {}
+        bookCategory = {}
+        for category, book_id in rows:
+            bookCategory.setdefault(book_id, []).append(category)
+            categoryBook.setdefault(category, []).append(book_id)
+        return categoryBook, bookCategory
+
+    def LoadCategory(self):
+        return self.RunSync(self._LoadCategoryImpl)
+
+    @staticmethod
+    def _SaveRowsImpl(conn, bookRows, categoryLinks=()):
+        with conn:
+            if bookRows:
+                conn.executemany(_SQL_UPSERT_LOCAL_BOOK, bookRows)
+            if categoryLinks:
+                conn.executemany(
+                    "INSERT OR IGNORE INTO local_category(category, book_id) VALUES (?, ?)",
+                    categoryLinks,
+                )
+        return True
+
     def AddLoadLocalBook(self, info2):
-        info = info2
-        assert isinstance(info, LocalData)
-        self.AddLoadLocalBook2(info)
-        for info in info2.eps:
-            self.AddLoadLocalBook2(info)
-        self.cur.execute("COMMIT")
-        return
+        rows = tuple(SnapshotLocalBookWithEps(info2))
+        self.RunSync(lambda conn: self._SaveRowsImpl(conn, rows))
+
+    def AddLoadLocalBookAsync(self, info2, callback=None):
+        rows = tuple(SnapshotLocalBookWithEps(info2))
+        self.Submit(lambda conn: self._SaveRowsImpl(conn, rows), callback=callback)
 
     def AddLoadLocalEpsBook(self, info2):
-        info = info2
-        assert isinstance(info, LocalData)
-        self.AddLoadLocalBook2(info)
-        self.cur.execute("COMMIT")
-        return
+        row = SnapshotLocalData(info2)
+        self.RunSync(lambda conn: self._SaveRowsImpl(conn, (row,)))
+
+    def AddLoadLocalEpsBookAsync(self, info2, callback=None):
+        row = SnapshotLocalData(info2)
+        self.Submit(lambda conn: self._SaveRowsImpl(conn, (row,)), callback=callback)
 
     def AddLoadLocalBook2(self, info2):
-        info = info2
-        assert isinstance(info, LocalData)
-        sql = "INSERT INTO local_book(id, title, file, path, cover, epsId, isZipFile, lastIndex, lastEpsId, addTime, lastReadTime, picCnt, main_id) " \
-              "VALUES ('{0}', '{1}', '{2}', '{3}', '{4}', {5}, {6}, {7}, {8}, {9}, {10}, {11}, '{12}') " \
-              "ON CONFLICT(id) DO UPDATE SET lastIndex='{7}', file='{2}', path='{3}', lastEpsId={8}, addTime={9}, lastReadTime={10}, picCnt={11}, cover='{4}' ". \
-            format(info.id, self.GetSaveStr(info.title), self.GetSaveStr(info.file), self.GetSaveStr(info.path), self.GetSaveStr(info.cover), info.epsId, int(info.isZipFile), info.lastIndex
-                   , info.lastEpsId, info.addTime, info.lastReadTime, info.picCnt, info.main_id)
-        suc = self.cur.execute(sql)
-        return
+        self.AddLoadLocalEpsBook(info2)
+
+    def SaveImportedBooksAsync(self, books, categoryLinks=(), callback=None):
+        rows = []
+        for book in books:
+            rows.extend(SnapshotLocalBookWithEps(book))
+        rowTuple = tuple(rows)
+        catTuple = tuple((str(c), str(b)) for c, b in categoryLinks)
+        if not rowTuple and not catTuple:
+            return
+        self.Submit(lambda conn: self._SaveRowsImpl(conn, rowTuple, catTuple), callback=callback)
+
+    @staticmethod
+    def _DelBooksImpl(conn, bookIds):
+        with conn:
+            for bookId in bookIds:
+                conn.execute("DELETE FROM local_book WHERE id=?", (bookId,))
+                conn.execute("DELETE FROM local_book WHERE main_id=?", (bookId,))
+                conn.execute("DELETE FROM local_category WHERE book_id=?", (bookId,))
+        return True
 
     def DelDownloadDB(self, bookId):
-        sql = "delete from local_book where id='{}'".format(bookId)
-        suc = self.cur.execute(sql)
-        sql = "delete from local_book where main_id='{}'".format(bookId)
-        suc = self.cur.execute(sql)
-        sql = "delete from local_category where book_id='{}'".format(bookId)
-        suc = self.cur.execute(sql)
-        self.cur.execute("COMMIT")
-        return
+        self.RunSync(lambda conn: self._DelBooksImpl(conn, (str(bookId),)))
 
-    def LoadLocalBook(self):
-        suc = self.cur.execute(
-            """
-            select id, main_id, title, file, path, cover, epsId, isZipFile, lastIndex, lastEpsId,addTime,lastReadTime,picCnt,pic  from local_book
-            """
-        )
+    def DelDownloadDBAsync(self, bookId, callback=None):
+        bid = str(bookId)
+        self.Submit(lambda conn: self._DelBooksImpl(conn, (bid,)), callback=callback)
+
+    def DelBooksBatch(self, bookIds):
+        ids = tuple(str(b) for b in bookIds)
+        if not ids:
+            return
+        self.RunSync(lambda conn: self._DelBooksImpl(conn, ids))
+
+    def DelBooksBatchAsync(self, bookIds, callback=None):
+        ids = tuple(str(b) for b in bookIds)
+        if not ids:
+            return
+        self.Submit(lambda conn: self._DelBooksImpl(conn, ids), callback=callback)
+
+    @staticmethod
+    def _LoadLocalBookImpl(conn):
+        with closing(conn.execute(
+            "select id, main_id, title, file, path, cover, epsId, isZipFile, lastIndex, lastEpsId, "
+            "addTime, lastReadTime, picCnt, pic from local_book"
+        )) as cur:
+            rows = cur.fetchall()
 
         downloads = {}
-        for query in self.cur.fetchall():
-            # bookId, downloadEpsIds, curDownloadEpsId, curConvertEpsId, title, savePath, convertPath
+        for row in rows:
             info = LocalData()
-            info.id = query[0]
-            info.main_id = query[1]
-            info.title = query[2]
-            info.file = query[3]
-            info.path = query[4]
-            info.cover = query[5]
-            info.epsId = query[6]
-            info.isZipFile = bool(query[7])
-            info.lastIndex = query[8]
-            info.lastEpsId = query[9]
-            info.addTime = query[10]
-            info.lastReadTime = query[11]
-            info.picCnt = query[12]
-            # info.pic = json.loads(query[13])
-            # info.pic = [i for i in info.pic]
+            info.id = row[0]
+            info.main_id = row[1]
+            info.title = row[2]
+            info.file = row[3]
+            info.path = row[4]
+            info.cover = row[5]
+            info.epsId = row[6]
+            info.isZipFile = bool(row[7])
+            info.lastIndex = row[8]
+            info.lastEpsId = row[9]
+            info.addTime = row[10]
+            info.lastReadTime = row[11]
+            info.picCnt = row[12]
             downloads[info.id] = info
         books = {}
         for v in downloads.values():
@@ -164,16 +256,40 @@ class LocalReadDb(object):
                 if not newV:
                     continue
                 newV.eps.append(v)
-                newV.eps.sort(key=lambda a: a.epsId)
             else:
                 books[v.id] = v
+        for book in books.values():
+            if book.eps:
+                book.eps.sort(key=lambda a: a.epsId)
         return books
 
-    def Search(self, searchTxt):
-        sql = "select  id from local_book  where id = main_id and title like '%{}%'".format(self.GetSaveStr(searchTxt))
-        suc = self.cur.execute(sql)
+    def LoadLocalBook(self):
+        return self.RunSync(self._LoadLocalBookImpl)
 
-        bookIds = []
-        for query in self.cur.fetchall():
-            bookIds.append(query[0])
-        return bookIds
+    @classmethod
+    def _LoadAllImpl(cls, conn):
+        categoryBook, bookCategory = cls._LoadCategoryImpl(conn)
+        books = cls._LoadLocalBookImpl(conn)
+        return categoryBook, bookCategory, books
+
+    def LoadAll(self):
+        return self.RunSync(self._LoadAllImpl)
+
+    def LoadAllAsync(self, callback, errorCallback=None):
+        self.Submit(self._LoadAllImpl, callback=callback, errorCallback=errorCallback)
+
+    def Search(self, searchTxt):
+        pattern = f"%{searchTxt}%"
+
+        def _op(conn):
+            with closing(conn.execute(
+                "select id from local_book where id = main_id and title like ?",
+                (pattern,),
+            )) as cur:
+                return [row[0] for row in cur.fetchall()]
+
+        try:
+            return self.RunSync(_op)
+        except Exception as es:
+            Log.Error(es)
+            return []

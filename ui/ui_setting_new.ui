@@ -6,8 +6,8 @@
    <rect>
     <x>0</x>
     <y>0</y>
-    <width>880</width>
-    <height>805</height>
+    <width>946</width>
+    <height>789</height>
    </rect>
   </property>
   <property name="windowTitle">
@@ -22,11 +22,11 @@
      <property name="enabled">
       <bool>true</bool>
      </property>
-     <property name="text">
-      <string>你修改的部分设置，需要重启生效</string>
-     </property>
      <property name="role" stdset="0">
       <string notr="true">danger</string>
+     </property>
+     <property name="text">
+      <string>你修改的部分设置，需要重启生效</string>
      </property>
     </widget>
    </item>
@@ -42,6 +42,13 @@
         </widget>
        </item>
        <item>
+        <widget class="QCommandLinkButton" name="prefetchButton">
+         <property name="text">
+          <string>图片预取</string>
+         </property>
+        </widget>
+       </item>
+       <item>
         <widget class="QCommandLinkButton" name="proxyButton">
          <property name="text">
           <string>代理</string>
@@ -51,7 +58,7 @@
        <item>
         <widget class="QCommandLinkButton" name="waifu2xButton">
          <property name="text">
-          <string>Waifu2x</string>
+          <string>超分</string>
          </property>
         </widget>
        </item>
@@ -79,6 +86,9 @@
      </item>
      <item>
       <widget class="SmoothScrollArea" name="scrollArea">
+       <property name="styleSheet">
+        <string notr="true"/>
+       </property>
        <property name="widgetResizable">
         <bool>true</bool>
        </property>
@@ -86,9 +96,9 @@
         <property name="geometry">
          <rect>
           <x>0</x>
-          <y>-572</y>
-          <width>667</width>
-          <height>3547</height>
+          <y>-1756</y>
+          <width>732</width>
+          <height>3295</height>
          </rect>
         </property>
         <property name="styleSheet">
@@ -123,7 +133,7 @@
               <property name="maximumSize">
                <size>
                 <width>16777215</width>
-                <height>16777215</height>
+                <height>19</height>
                </size>
               </property>
               <property name="font">
@@ -140,43 +150,6 @@
              <widget class="QCheckBox" name="checkBox_IsUpdate">
               <property name="text">
                <string>启动时检查更新</string>
-              </property>
-             </widget>
-            </item>
-           </layout>
-          </widget>
-         </item>
-         <item>
-          <widget class="QFrame" name="frame_16">
-           <property name="frameShape">
-            <enum>QFrame::Shape::StyledPanel</enum>
-           </property>
-           <property name="frameShadow">
-            <enum>QFrame::Shadow::Raised</enum>
-           </property>
-           <layout class="QVBoxLayout" name="verticalLayout_20">
-            <item>
-             <widget class="QLabel" name="label_37">
-              <property name="maximumSize">
-               <size>
-                <width>16777215</width>
-                <height>16777215</height>
-               </size>
-              </property>
-              <property name="font">
-               <font>
-                <pointsize>12</pointsize>
-               </font>
-              </property>
-              <property name="text">
-               <string>触控（重启生效）（如果出现点击图片位置错乱，请使用100%缩放）：</string>
-              </property>
-             </widget>
-            </item>
-            <item>
-             <widget class="QCheckBox" name="grabGestureBox">
-              <property name="text">
-               <string>启用触控优化</string>
               </property>
              </widget>
             </item>
@@ -246,7 +219,7 @@
              </widget>
             </item>
             <item>
-             <widget class="QLabel" name="label_23">
+             <widget class="QLabel" name="label_theme_color">
               <property name="maximumSize">
                <size>
                 <width>16777215</width>
@@ -264,7 +237,7 @@
              </widget>
             </item>
             <item>
-             <layout class="QHBoxLayout" name="horizontalLayout_12">
+             <layout class="QHBoxLayout" name="horizontalLayout_theme_color">
               <item>
                <widget class="QComboBox" name="colorBox">
                 <item>
@@ -280,7 +253,61 @@
                </widget>
               </item>
               <item>
-               <spacer name="horizontalSpacer_5">
+               <spacer name="horizontalSpacer_theme_color">
+                <property name="orientation">
+                 <enum>Qt::Orientation::Horizontal</enum>
+                </property>
+                <property name="sizeHint" stdset="0">
+                 <size>
+                  <width>40</width>
+                  <height>20</height>
+                 </size>
+                </property>
+               </spacer>
+              </item>
+             </layout>
+            </item>
+            <item>
+             <widget class="QLabel" name="label_dialog_btn_style">
+              <property name="maximumSize">
+               <size>
+                <width>16777215</width>
+                <height>21</height>
+               </size>
+              </property>
+              <property name="font">
+               <font>
+                <pointsize>12</pointsize>
+               </font>
+              </property>
+              <property name="text">
+               <string>弹窗按钮顺序</string>
+              </property>
+             </widget>
+            </item>
+            <item>
+             <layout class="QHBoxLayout" name="horizontalLayout_dialog_btn_style">
+              <item>
+               <widget class="QComboBox" name="dialogButtonStyleBox">
+                <item>
+                 <property name="text">
+                  <string>跟随系统（Win左确定 / Mac右确定）</string>
+                 </property>
+                </item>
+                <item>
+                 <property name="text">
+                  <string>Windows 风格（左确定、右取消）</string>
+                 </property>
+                </item>
+                <item>
+                 <property name="text">
+                  <string>macOS 风格（左取消、右确定）</string>
+                 </property>
+                </item>
+               </widget>
+              </item>
+              <item>
+               <spacer name="horizontalSpacer_dialog_btn_style">
                 <property name="orientation">
                  <enum>Qt::Orientation::Horizontal</enum>
                 </property>
@@ -588,7 +615,7 @@
           </widget>
          </item>
          <item>
-          <widget class="QFrame" name="frame_13">
+          <widget class="QFrame" name="frame_18">
            <property name="font">
             <font>
              <pointsize>12</pointsize>
@@ -597,9 +624,9 @@
            <property name="styleSheet">
             <string notr="true"/>
            </property>
-           <layout class="QVBoxLayout" name="verticalLayout_16">
+           <layout class="QVBoxLayout" name="verticalLayout_22">
             <item>
-             <widget class="QLabel" name="label">
+             <widget class="QLabel" name="label_13">
               <property name="font">
                <font>
                 <pointsize>12</pointsize>
@@ -620,7 +647,7 @@
             <item>
              <layout class="QHBoxLayout" name="horizontalLayout_4">
               <item>
-               <widget class="QLabel" name="label_13">
+               <widget class="QLabel" name="label_17">
                 <property name="maximumSize">
                  <size>
                   <width>150</width>
@@ -646,7 +673,7 @@
                </widget>
               </item>
               <item>
-               <spacer name="horizontalSpacer_35">
+               <spacer name="horizontalSpacer_10">
                 <property name="orientation">
                  <enum>Qt::Orientation::Horizontal</enum>
                 </property>
@@ -704,6 +731,13 @@
               </attribute>
              </widget>
             </item>
+            <item>
+             <widget class="QCheckBox" name="notShowCloseTipBox">
+              <property name="text">
+               <string>不再每次弹出关闭提示窗口</string>
+              </property>
+             </widget>
+            </item>
            </layout>
           </widget>
          </item>
@@ -719,11 +753,63 @@
            </property>
            <layout class="QVBoxLayout" name="verticalLayout_17">
             <item>
+             <widget class="QLabel" name="label_41">
+              <property name="font">
+               <font>
+                <pointsize>12</pointsize>
+               </font>
+              </property>
+              <property name="text">
+               <string>封面下载画质</string>
+              </property>
+             </widget>
+            </item>
+            <item>
+             <layout class="QHBoxLayout" name="horizontalLayout_8">
+              <item>
+               <widget class="WheelComboBox" name="coverLvBox">
+                <item>
+                 <property name="text">
+                  <string>默认</string>
+                 </property>
+                </item>
+                <item>
+                 <property name="text">
+                  <string>450x600</string>
+                 </property>
+                </item>
+                <item>
+                 <property name="text">
+                  <string>600x800</string>
+                 </property>
+                </item>
+                <item>
+                 <property name="text">
+                  <string>原画</string>
+                 </property>
+                </item>
+               </widget>
+              </item>
+              <item>
+               <spacer name="horizontalSpacer_2">
+                <property name="orientation">
+                 <enum>Qt::Orientation::Horizontal</enum>
+                </property>
+                <property name="sizeHint" stdset="0">
+                 <size>
+                  <width>40</width>
+                  <height>20</height>
+                 </size>
+                </property>
+               </spacer>
+              </item>
+             </layout>
+            </item>
+            <item>
              <widget class="QLabel" name="label_2">
               <property name="font">
                <font>
                 <pointsize>12</pointsize>
-                <bold>true</bold>
                </font>
               </property>
               <property name="text">
@@ -775,7 +861,6 @@
               <property name="font">
                <font>
                 <pointsize>12</pointsize>
-                <bold>true</bold>
                </font>
               </property>
               <property name="text">
@@ -823,7 +908,7 @@
              </layout>
             </item>
             <item>
-             <widget class="QLabel" name="label_40">
+             <widget class="QLabel" name="label_44">
               <property name="font">
                <font>
                 <pointsize>12</pointsize>
@@ -836,7 +921,7 @@
              </widget>
             </item>
             <item>
-             <layout class="QHBoxLayout" name="horizontalLayout_30">
+             <layout class="QHBoxLayout" name="horizontalLayout_34">
               <item>
                <widget class="WheelComboBox" name="titleLineBox">
                 <item>
@@ -867,7 +952,7 @@
                </widget>
               </item>
               <item>
-               <spacer name="horizontalSpacer_28">
+               <spacer name="horizontalSpacer_32">
                 <property name="orientation">
                  <enum>Qt::Orientation::Horizontal</enum>
                 </property>
@@ -882,7 +967,7 @@
              </layout>
             </item>
             <item>
-             <widget class="QLabel" name="label_41">
+             <widget class="QLabel" name="label_45">
               <property name="font">
                <font>
                 <pointsize>12</pointsize>
@@ -895,7 +980,7 @@
              </widget>
             </item>
             <item>
-             <layout class="QHBoxLayout" name="horizontalLayout_31">
+             <layout class="QHBoxLayout" name="horizontalLayout_35">
               <item>
                <widget class="WheelComboBox" name="categoryBox">
                 <item>
@@ -911,7 +996,7 @@
                </widget>
               </item>
               <item>
-               <spacer name="horizontalSpacer_29">
+               <spacer name="horizontalSpacer_33">
                 <property name="orientation">
                  <enum>Qt::Orientation::Horizontal</enum>
                 </property>
@@ -926,7 +1011,7 @@
              </layout>
             </item>
             <item>
-             <widget class="QLabel" name="label_42">
+             <widget class="QLabel" name="label_40">
               <property name="font">
                <font>
                 <pointsize>12</pointsize>
@@ -1003,7 +1088,7 @@
             <item>
              <widget class="QRadioButton" name="logutton2">
               <property name="text">
-               <string>Debug</string>
+               <string>Debug（该设置内含敏感数据，log文件请勿分享）</string>
               </property>
               <attribute name="buttonGroup">
                <string notr="true">logGroup</string>
@@ -1066,7 +1151,7 @@
                </widget>
               </item>
               <item>
-               <widget class="QLabel" name="label_30">
+               <widget class="QLabel" name="label">
                 <property name="text">
                  <string>前：</string>
                 </property>
@@ -1080,14 +1165,14 @@
                </widget>
               </item>
               <item>
-               <widget class="QLabel" name="label_44">
+               <widget class="QLabel" name="label_23">
                 <property name="text">
                  <string>-</string>
                 </property>
                </widget>
               </item>
               <item>
-               <widget class="QLabel" name="label_45">
+               <widget class="QLabel" name="label_30">
                 <property name="text">
                  <string>后：</string>
                 </property>
@@ -1117,14 +1202,14 @@
                 <property name="toolTip">
                  <string>设置当前页之后预取的图片数量，下载并发数固定为5</string>
                 </property>
+                <property name="role" stdset="0">
+                 <string notr="true">helpIcon</string>
+                </property>
                 <property name="text">
                  <string>ⓘ</string>
                 </property>
                 <property name="alignment">
                  <set>Qt::AlignmentFlag::AlignCenter</set>
-                </property>
-                <property name="role" stdset="0">
-                 <string notr="true">muted</string>
                 </property>
                </widget>
               </item>
@@ -1144,16 +1229,16 @@
              </layout>
             </item>
             <item>
-             <layout class="QHBoxLayout" name="horizontalLayout_35">
+             <layout class="QHBoxLayout" name="horizontalLayout_12">
               <item>
-               <widget class="QLabel" name="label_46">
+               <widget class="QLabel" name="label_43">
                 <property name="text">
                  <string>滚动模式显示范围：</string>
                 </property>
                </widget>
               </item>
               <item>
-               <widget class="QLabel" name="label_47">
+               <widget class="QLabel" name="label_46">
                 <property name="text">
                  <string>前：</string>
                 </property>
@@ -1177,7 +1262,7 @@
                </widget>
               </item>
               <item>
-               <widget class="QLabel" name="label_53">
+               <widget class="QLabel" name="label_47">
                 <property name="text">
                  <string>后：</string>
                 </property>
@@ -1201,16 +1286,16 @@
                 <property name="toolTip">
                  <string>&lt;html&gt;&lt;head/&gt;&lt;body&gt;&lt;p&gt;滚动模式下，显示的范围，需小于预下载数量，调大滚动时可减少加载图的闪烁&lt;/p&gt;&lt;/body&gt;&lt;/html&gt;</string>
                 </property>
+                <property name="role" stdset="0">
+                 <string notr="true">helpIcon</string>
+                </property>
                 <property name="text">
                  <string>ⓘ</string>
-                </property>
-                <property name="role" stdset="0">
-                 <string notr="true">muted</string>
                 </property>
                </widget>
               </item>
               <item>
-               <spacer name="horizontalSpacer_10">
+               <spacer name="horizontalSpacer_5">
                 <property name="orientation">
                  <enum>Qt::Orientation::Horizontal</enum>
                 </property>
@@ -1225,7 +1310,50 @@
              </layout>
             </item>
             <item>
-             <layout class="QHBoxLayout" name="crossChapterPrefetchLayout"/>
+             <layout class="QHBoxLayout" name="crossChapterPrefetchLayout">
+              <item>
+               <widget class="QCheckBox" name="crossChapterPrefetch">
+                <property name="text">
+                 <string>允许跨章节预取</string>
+                </property>
+               </widget>
+              </item>
+              <item>
+               <widget class="QLabel" name="crossChapterPrefetchHelp">
+                <property name="maximumSize">
+                 <size>
+                  <width>24</width>
+                  <height>24</height>
+                 </size>
+                </property>
+                <property name="toolTip">
+                 <string>预取页数大于剩余页数时，提前预取下一章节</string>
+                </property>
+                <property name="role" stdset="0">
+                 <string notr="true">helpIcon</string>
+                </property>
+                <property name="text">
+                 <string>ⓘ</string>
+                </property>
+                <property name="alignment">
+                 <set>Qt::AlignmentFlag::AlignCenter</set>
+                </property>
+               </widget>
+              </item>
+              <item>
+               <spacer name="crossChapterPrefetchSpacer">
+                <property name="orientation">
+                 <enum>Qt::Orientation::Horizontal</enum>
+                </property>
+                <property name="sizeHint" stdset="0">
+                 <size>
+                  <width>40</width>
+                  <height>20</height>
+                 </size>
+                </property>
+               </spacer>
+              </item>
+             </layout>
             </item>
             <item>
              <layout class="QHBoxLayout" name="prefetchWholeChapterLayout">
@@ -1247,14 +1375,14 @@
                 <property name="toolTip">
                  <string>忽略预取数量限制，预取当前页之后直到本章末尾的全部图片</string>
                 </property>
+                <property name="role" stdset="0">
+                 <string notr="true">helpIcon</string>
+                </property>
                 <property name="text">
                  <string>ⓘ</string>
                 </property>
                 <property name="alignment">
                  <set>Qt::AlignmentFlag::AlignCenter</set>
-                </property>
-                <property name="role" stdset="0">
-                 <string notr="true">muted</string>
                 </property>
                </widget>
               </item>
@@ -1274,6 +1402,13 @@
              </layout>
             </item>
            </layout>
+          </widget>
+         </item>
+         <item>
+          <widget class="Line" name="prefetchLine">
+           <property name="orientation">
+            <enum>Qt::Orientation::Horizontal</enum>
+           </property>
           </widget>
          </item>
          <item>
@@ -1488,55 +1623,6 @@
           </widget>
          </item>
          <item>
-          <widget class="QFrame" name="frame_6">
-           <property name="font">
-            <font>
-             <pointsize>12</pointsize>
-            </font>
-           </property>
-           <property name="styleSheet">
-            <string notr="true"/>
-           </property>
-           <layout class="QVBoxLayout" name="verticalLayout_9">
-            <item>
-             <widget class="QLabel" name="label_9">
-              <property name="maximumSize">
-               <size>
-                <width>16777215</width>
-                <height>16777215</height>
-               </size>
-              </property>
-              <property name="font">
-               <font>
-                <pointsize>12</pointsize>
-               </font>
-              </property>
-              <property name="text">
-               <string>聊天室：</string>
-              </property>
-             </widget>
-            </item>
-            <item>
-             <widget class="QCheckBox" name="chatProxy">
-              <property name="text">
-               <string>启用代理</string>
-              </property>
-              <property name="checked">
-               <bool>false</bool>
-              </property>
-             </widget>
-            </item>
-           </layout>
-          </widget>
-         </item>
-         <item>
-          <widget class="Line" name="line_2">
-           <property name="orientation">
-            <enum>Qt::Orientation::Horizontal</enum>
-           </property>
-          </widget>
-         </item>
-         <item>
           <widget class="Line" name="line_3">
            <property name="orientation">
             <enum>Qt::Orientation::Horizontal</enum>
@@ -1567,7 +1653,7 @@
             </font>
            </property>
            <property name="text">
-            <string>Waifu2x设置</string>
+            <string>超分设置</string>
            </property>
           </widget>
          </item>
@@ -1582,6 +1668,72 @@
             <string notr="true"/>
            </property>
            <layout class="QVBoxLayout" name="verticalLayout_12">
+            <item>
+             <widget class="QLabel" name="label_sr_model_path">
+              <property name="font">
+               <font>
+                <pointsize>12</pointsize>
+               </font>
+              </property>
+              <property name="text">
+               <string>超分模型目录（设置 models 文件夹路径，留空使用默认目录）</string>
+              </property>
+             </widget>
+            </item>
+            <item>
+             <layout class="QHBoxLayout" name="horizontalLayout_sr_model_path">
+              <item>
+               <widget class="QLineEdit" name="waifu2xModelPathEdit">
+                <property name="minimumSize">
+                 <size>
+                  <width>260</width>
+                  <height>0</height>
+                 </size>
+                </property>
+                <property name="placeholderText">
+                 <string>请选择包含 waifu2x / janai 等子目录的 models 文件夹</string>
+                </property>
+                <property name="clearButtonEnabled">
+                 <bool>true</bool>
+                </property>
+               </widget>
+              </item>
+              <item>
+               <widget class="QPushButton" name="setModelPathButton">
+                <property name="text">
+                 <string>选择目录</string>
+                </property>
+               </widget>
+              </item>
+              <item>
+               <widget class="QPushButton" name="openModelPathButton">
+                <property name="text">
+                 <string>打开目录</string>
+                </property>
+               </widget>
+              </item>
+              <item>
+               <widget class="QPushButton" name="downloadModelButton">
+                <property name="text">
+                 <string>下载模型</string>
+                </property>
+               </widget>
+              </item>
+             </layout>
+            </item>
+            <item>
+             <widget class="QLabel" name="modelPathStatusLabel">
+              <property name="role" stdset="0">
+               <string notr="true">muted</string>
+              </property>
+              <property name="text">
+               <string/>
+              </property>
+              <property name="wordWrap">
+               <bool>true</bool>
+              </property>
+             </widget>
+            </item>
             <item>
              <widget class="QLabel" name="label_20">
               <property name="maximumSize">
@@ -1734,7 +1886,7 @@
              </layout>
             </item>
             <item>
-             <widget class="QLabel" name="label_58">
+             <widget class="QLabel" name="label_53">
               <property name="font">
                <font>
                 <pointsize>12</pointsize>
@@ -1839,7 +1991,7 @@
                </font>
               </property>
               <property name="text">
-               <string>Waifu2x看图模式</string>
+               <string>看图超分模式</string>
               </property>
              </widget>
             </item>
@@ -1849,6 +2001,40 @@
                <string>是否启用</string>
               </property>
              </widget>
+            </item>
+            <item>
+             <layout class="QHBoxLayout" name="horizontalLayout_readRules">
+              <item>
+               <widget class="QCheckBox" name="readUseRulesCheck">
+                <property name="text">
+                 <string>启用智能超分规则表（按分辨率与标签自动选择模型和倍率）</string>
+                </property>
+                <property name="checked">
+                 <bool>true</bool>
+                </property>
+               </widget>
+              </item>
+              <item>
+               <widget class="QPushButton" name="editReadRulesButton">
+                <property name="text">
+                 <string>配置看图规则</string>
+                </property>
+               </widget>
+              </item>
+              <item>
+               <spacer name="horizontalSpacer_readRules">
+                <property name="orientation">
+                 <enum>Qt::Orientation::Horizontal</enum>
+                </property>
+                <property name="sizeHint" stdset="0">
+                 <size>
+                  <width>40</width>
+                  <height>20</height>
+                 </size>
+                </property>
+               </spacer>
+              </item>
+             </layout>
             </item>
             <item>
              <widget class="QCheckBox" name="preDownWaifu2x">
@@ -1923,6 +2109,12 @@
               </item>
               <item>
                <widget class="QToolButton" name="readModelName">
+                <property name="maximumSize">
+                 <size>
+                  <width>360</width>
+                  <height>16777215</height>
+                 </size>
+                </property>
                 <property name="text">
                  <string/>
                 </property>
@@ -2029,7 +2221,7 @@
                </font>
               </property>
               <property name="text">
-               <string>Waifu2x封面模式（开启后所有封面会经过Waifu2x处理）</string>
+               <string>封面超分模式（开启后所有封面会经过超分处理）</string>
               </property>
              </widget>
             </item>
@@ -2106,6 +2298,12 @@
               </item>
               <item>
                <widget class="QToolButton" name="coverModelName">
+                <property name="maximumSize">
+                 <size>
+                  <width>360</width>
+                  <height>16777215</height>
+                 </size>
+                </property>
                 <property name="text">
                  <string/>
                 </property>
@@ -2212,7 +2410,7 @@
                </font>
               </property>
               <property name="text">
-               <string>waifu2x下载模式（开启后下载完成会经过Waifu2x处理）</string>
+               <string>下载超分模式（开启后下载完成会经过超分处理）</string>
               </property>
              </widget>
             </item>
@@ -2225,6 +2423,40 @@
                <bool>true</bool>
               </property>
              </widget>
+            </item>
+            <item>
+             <layout class="QHBoxLayout" name="horizontalLayout_downRules">
+              <item>
+               <widget class="QCheckBox" name="downUseRulesCheck">
+                <property name="text">
+                 <string>启用智能超分规则表</string>
+                </property>
+                <property name="checked">
+                 <bool>true</bool>
+                </property>
+               </widget>
+              </item>
+              <item>
+               <widget class="QPushButton" name="editDownRulesButton">
+                <property name="text">
+                 <string>配置下载规则</string>
+                </property>
+               </widget>
+              </item>
+              <item>
+               <spacer name="horizontalSpacer_downRules">
+                <property name="orientation">
+                 <enum>Qt::Orientation::Horizontal</enum>
+                </property>
+                <property name="sizeHint" stdset="0">
+                 <size>
+                  <width>40</width>
+                  <height>20</height>
+                 </size>
+                </property>
+               </spacer>
+              </item>
+             </layout>
             </item>
             <item>
              <layout class="QHBoxLayout" name="horizontalLayout_9">
@@ -2249,6 +2481,12 @@
               </item>
               <item>
                <widget class="QToolButton" name="downModelName">
+                <property name="maximumSize">
+                 <size>
+                  <width>360</width>
+                  <height>16777215</height>
+                 </size>
+                </property>
                 <property name="text">
                  <string/>
                 </property>
@@ -2366,6 +2604,67 @@
           </widget>
          </item>
          <item>
+          <widget class="QFrame" name="frame_thread_num">
+           <property name="frameShape">
+            <enum>QFrame::Shape::StyledPanel</enum>
+           </property>
+           <property name="frameShadow">
+            <enum>QFrame::Shadow::Raised</enum>
+           </property>
+           <layout class="QVBoxLayout" name="verticalLayout_thread_num">
+            <item>
+             <widget class="QLabel" name="label_thread_num">
+              <property name="font">
+               <font>
+                <pointsize>12</pointsize>
+                <bold>false</bold>
+               </font>
+              </property>
+              <property name="text">
+               <string>下载并发线程数量（需重启）</string>
+              </property>
+             </widget>
+            </item>
+            <item>
+             <layout class="QHBoxLayout" name="horizontalLayout_thread_num">
+              <item>
+               <widget class="WheelSpinBox" name="threadSpin">
+                <property name="minimumSize">
+                 <size>
+                  <width>60</width>
+                  <height>0</height>
+                 </size>
+                </property>
+                <property name="minimum">
+                 <number>2</number>
+                </property>
+                <property name="maximum">
+                 <number>40</number>
+                </property>
+                <property name="value">
+                 <number>8</number>
+                </property>
+               </widget>
+              </item>
+              <item>
+               <spacer name="horizontalSpacer_thread_num">
+                <property name="orientation">
+                 <enum>Qt::Orientation::Horizontal</enum>
+                </property>
+                <property name="sizeHint" stdset="0">
+                 <size>
+                  <width>40</width>
+                  <height>20</height>
+                 </size>
+                </property>
+               </spacer>
+              </item>
+             </layout>
+            </item>
+           </layout>
+          </widget>
+         </item>
+         <item>
           <widget class="QFrame" name="frame_15">
            <property name="frameShape">
             <enum>QFrame::Shape::StyledPanel</enum>
@@ -2429,67 +2728,6 @@
           </widget>
          </item>
          <item>
-          <widget class="QFrame" name="frame">
-           <property name="frameShape">
-            <enum>QFrame::Shape::StyledPanel</enum>
-           </property>
-           <property name="frameShadow">
-            <enum>QFrame::Shadow::Raised</enum>
-           </property>
-           <layout class="QVBoxLayout" name="verticalLayout_14">
-            <item>
-             <widget class="QLabel" name="label_17">
-              <property name="font">
-               <font>
-                <pointsize>12</pointsize>
-                <bold>false</bold>
-               </font>
-              </property>
-              <property name="text">
-               <string>JM图片解密进程数量（对应下载线程数量，需重启）</string>
-              </property>
-             </widget>
-            </item>
-            <item>
-             <layout class="QHBoxLayout" name="horizontalLayout_8">
-              <item>
-               <widget class="WheelSpinBox" name="threadSpin">
-                <property name="minimumSize">
-                 <size>
-                  <width>60</width>
-                  <height>0</height>
-                 </size>
-                </property>
-                <property name="minimum">
-                 <number>2</number>
-                </property>
-                <property name="maximum">
-                 <number>40</number>
-                </property>
-                <property name="value">
-                 <number>8</number>
-                </property>
-               </widget>
-              </item>
-              <item>
-               <spacer name="horizontalSpacer_2">
-                <property name="orientation">
-                 <enum>Qt::Orientation::Horizontal</enum>
-                </property>
-                <property name="sizeHint" stdset="0">
-                 <size>
-                  <width>40</width>
-                  <height>20</height>
-                 </size>
-                </property>
-               </spacer>
-              </item>
-             </layout>
-            </item>
-           </layout>
-          </widget>
-         </item>
-         <item>
           <widget class="QFrame" name="frame_11">
            <property name="font">
             <font>
@@ -2514,7 +2752,7 @@
                </font>
               </property>
               <property name="text">
-               <string>下载和缓存路径（缓存文件需自己手动清除）</string>
+               <string>下载和缓存路径（修改大小需重启）</string>
               </property>
              </widget>
             </item>
@@ -2569,7 +2807,7 @@
                </widget>
               </item>
               <item>
-               <spacer name="horizontalSpacer_30">
+               <spacer name="horizontalSpacer_29">
                 <property name="orientation">
                  <enum>Qt::Orientation::Horizontal</enum>
                 </property>
@@ -2679,7 +2917,7 @@
                </widget>
               </item>
               <item>
-               <spacer name="horizontalSpacer_32">
+               <spacer name="horizontalSpacer_30">
                 <property name="orientation">
                  <enum>Qt::Orientation::Horizontal</enum>
                 </property>
@@ -2825,56 +3063,6 @@
              </layout>
             </item>
             <item>
-             <layout class="QHBoxLayout" name="horizontalLayout_20">
-              <item>
-               <widget class="QLabel" name="label_27">
-                <property name="minimumSize">
-                 <size>
-                  <width>80</width>
-                  <height>0</height>
-                 </size>
-                </property>
-                <property name="text">
-                 <string>聊天缓存</string>
-                </property>
-               </widget>
-              </item>
-              <item>
-               <widget class="QLabel" name="chatDir">
-                <property name="minimumSize">
-                 <size>
-                  <width>150</width>
-                  <height>0</height>
-                 </size>
-                </property>
-                <property name="text">
-                 <string/>
-                </property>
-               </widget>
-              </item>
-              <item>
-               <widget class="QPushButton" name="openChatDir">
-                <property name="text">
-                 <string>打开目录</string>
-                </property>
-               </widget>
-              </item>
-              <item>
-               <spacer name="horizontalSpacer_18">
-                <property name="orientation">
-                 <enum>Qt::Orientation::Horizontal</enum>
-                </property>
-                <property name="sizeHint" stdset="0">
-                 <size>
-                  <width>40</width>
-                  <height>20</height>
-                 </size>
-                </property>
-               </spacer>
-              </item>
-             </layout>
-            </item>
-            <item>
              <layout class="QHBoxLayout" name="horizontalLayout_19">
               <item>
                <widget class="QLabel" name="label_5">
@@ -2885,7 +3073,7 @@
                  </size>
                 </property>
                 <property name="text">
-                 <string>Waifu2x缓存</string>
+                 <string>超分缓存</string>
                 </property>
                </widget>
               </item>
@@ -2925,9 +3113,9 @@
              </layout>
             </item>
             <item>
-             <layout class="QHBoxLayout" name="horizontalLayout_34">
+             <layout class="QHBoxLayout" name="horizontalLayout_31">
               <item>
-               <widget class="QLabel" name="label_43">
+               <widget class="QLabel" name="label_42">
                 <property name="minimumSize">
                  <size>
                   <width>80</width>
@@ -2960,7 +3148,7 @@
                </widget>
               </item>
               <item>
-               <spacer name="horizontalSpacer_33">
+               <spacer name="horizontalSpacer_28">
                 <property name="orientation">
                  <enum>Qt::Orientation::Horizontal</enum>
                 </property>
@@ -2973,6 +3161,9 @@
                </spacer>
               </item>
              </layout>
+            </item>
+            <item>
+             <layout class="QHBoxLayout" name="horizontalLayout_30"/>
             </item>
            </layout>
           </widget>
@@ -3011,11 +3202,11 @@
  <resources/>
  <connections/>
  <buttongroups>
+  <buttongroup name="showCloseButtonGroup"/>
+  <buttongroup name="themeGroup"/>
+  <buttongroup name="saveNameGroup"/>
   <buttongroup name="proxyGroup"/>
   <buttongroup name="logGroup"/>
-  <buttongroup name="themeGroup"/>
   <buttongroup name="languageGroup"/>
-  <buttongroup name="showCloseButtonGroup"/>
-  <buttongroup name="saveNameGroup"/>
  </buttongroups>
 </ui>

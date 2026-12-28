@@ -1,15 +1,18 @@
 import base64
 import hashlib
+import io
 import ipaddress
 import json
 import math
 import os
 import re
+import threading
 import time
+import uuid
 from collections import OrderedDict
+from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 
-import io
 from lxml import etree
 
 from config import config
@@ -17,6 +20,7 @@ from config.setting import Setting
 from tools.langconv import Converter
 from tools.log import Log
 from tools.status import Status
+from view.read.read_perf_probe import timed
 
 
 class CTime(object):
@@ -27,7 +31,7 @@ class CTime(object):
         t2 = time.time()
         diff = int((t2 - self._t1) * 1000)
         if diff >= checkTime:
-            text = 'CTime consume:{} ms, {}.{}'.format(diff, clsName, des)
+            text = 'CTime2 consume:{} ms, {}.{}'.format(diff, clsName, des)
             Log.Warn(text)
         self._t1 = t2
         return diff
@@ -38,10 +42,9 @@ def time_me(fn):
         start = time.time()
         rt = fn(*args, **kwargs)
         diff = int((time.time() - start) * 1000)
-        if diff >= 100:
+        if diff >= 50:
             clsName = args[0]
             strLog = 'time_me consume,{} ms, {}.{}'.format(diff, clsName, fn.__name__)
-            # Log.w(strLog)
             Log.Warn(strLog)
         return rt
 
@@ -49,14 +52,63 @@ def time_me(fn):
 
 
 class ToolUtil(object):
-    AllUseFormat = [".jpg", ".png", ".gif", ".webp", ".bmp", ".apng", ".jpeg", ".jxl", ".avif"]
+    AllUseFormat = [
+        ".jpg", ".png", ".gif", ".webp", ".bmp", ".apng", ".jpeg", ".jxl", ".avif",
+        ".heic", ".heif", ".tiff", ".tif", ".jp2", ".j2k", ".tga", ".ico", ".cur",
+        ".psd", ".pnm", ".ppm", ".pgm", ".pbm",
+    ]
     AllFormatStr = [v.replace(".", "") for v in AllUseFormat]
-    SrNeedConvertFormat = ["avif"]                       # sr_vulkan 导入不支持，超分前需转 PNG
-    QtNeedConvertFormat = ["jxl", "avif"]                # Qt 不原生支持，显示前需转 PNG
-    SrExportAnimaFormat = ["webp", "apng", "jxl"]        # sr_vulkan 原生支持动图导出
-    SrExportFormat = ["bmp", "png", "jpg", "apng", "webp", "jxl"]  # sr_vulkan 原生支持导出
-    AnimaFormat = ["gif", "webp", "apng"]                # Pillow save_all 支持的动图导出
+    _AllUseFormatSet = frozenset(AllUseFormat)
+    SrNeedConvertFormat = []                             # sr_vulkan 3.3.0+ 支持全部格式直入超分
+    QtNeedConvertFormat = ["jxl", "avif", "heif", "heic", "psd", "jp2", "j2k", "tga"]  # Qt 默认不原生支持，无 sr 编解码时需转 PNG
+    SrExportAnimaFormat = ["gif", "webp", "apng", "jxl"] # sr_vulkan 3.3.0+ 原生支持动图导出（含 GIF；按 HAS_AVIF_ENCODE 追加 avif）
+    SrExportFormat = ["bmp", "png", "jpg", "gif", "apng", "webp", "jxl", "tiff", "tga", "ico", "jp2"]  # sr_vulkan 3.3.0+ 原生支持导出（按 HAS_AVIF_ENCODE 追加 avif）
+    AnimaFormat = ["gif", "webp", "apng", "jxl"]         # 支持的动图导出格式（按 HAS_AVIF_ENCODE 追加 avif）
+    NeedConvertFormat = QtNeedConvertFormat
 
+    @staticmethod
+    def _HasKnownPictureExt(path: str) -> bool:
+        if not path:
+            return False
+        _, ext = os.path.splitext(path)
+        return ext.lower() in ToolUtil._AllUseFormatSet
+
+    @staticmethod
+    def _StripKnownPictureExt(path: str) -> str:
+        if not path:
+            return path
+        stem, ext = os.path.splitext(path)
+        if ext.lower() in ToolUtil._AllUseFormatSet:
+            return stem
+        return path
+
+    @staticmethod
+    def IsSrNeedConvertFormat(mat: str) -> bool:
+        return False
+
+    @staticmethod
+    def GetSrExportFormats():
+        from tools.image_codec import HasSrAvifEncode
+        fmts = list(ToolUtil.SrExportFormat)
+        if HasSrAvifEncode() and "avif" not in fmts:
+            fmts.append("avif")
+        return fmts
+
+    @staticmethod
+    def GetSrExportAnimaFormats():
+        from tools.image_codec import HasSrAvifEncode
+        fmts = list(ToolUtil.SrExportAnimaFormat)
+        if HasSrAvifEncode() and "avif" not in fmts:
+            fmts.append("avif")
+        return fmts
+
+    @staticmethod
+    def GetConvertAnimaFormats():
+        from tools.image_codec import HasSrAvifEncode
+        fmts = list(ToolUtil.AnimaFormat)
+        if HasSrAvifEncode() and "avif" not in fmts:
+            fmts.append("avif")
+        return fmts
 
     @staticmethod
     def DictToUrl(paramDict):
@@ -66,6 +118,7 @@ class ToolUtil(object):
             data += quote(str(k)) + '=' + quote(str(v))
             data += '&'
         return data.strip('&')
+
 
     @staticmethod
     def ParseFromData(desc, src):
@@ -77,14 +130,14 @@ class ToolUtil(object):
             for k, v in src.items():
                 setattr(desc, k, v)
         except Exception as es:
-            Log.Error(es)
+            Log.Error(src)
+
 
     @staticmethod
     def GetUrlHost(url):
         host = url.replace("https://", "")
         host = host.replace("http://", "")
         host = host.split("/")[0]
-        host = host.split(":")[0]
         return host
 
     @staticmethod
@@ -97,27 +150,16 @@ class ToolUtil(object):
 
     @staticmethod
     def GetUpdateStr(createdTime):
+        if not createdTime:
+            return ""
         timeArray = time.strptime(createdTime, "%Y-%m-%dT%H:%M:%S.%f%z")
-        now = int(time.time())
         tick = int(time.mktime(timeArray) - time.timezone)
-        day = (now - tick) // (24 * 3600)
-        hour = (now - tick) // 3600
-        minute = (now - tick) // 60
-        second = (now - tick)
-        from tools.str import Str
-        if day > 0:
-            return "{}".format(day) + Str.GetStr(Str.DayAgo)
-        elif hour > 0:
-            return "{}".format(hour) + Str.GetStr(Str.HourAgo)
-        elif minute > 0:
-            return "{}".format(minute) + Str.GetStr(Str.MinuteAgo)
-        else:
-            return "{}".format(second) + Str.GetStr(Str.SecondAgo)
+        return ToolUtil.GetUpdateStrByTick(tick)
 
     @staticmethod
     def GetUpdateStrByTick(tick):
         now = int(time.time())
-        day = (now - tick) // (24*3600)
+        day = (now - tick) // (24 * 3600)
         hour = (now - tick) // 3600
         minute = (now - tick) // 60
         second = (now - tick)
@@ -145,10 +187,49 @@ class ToolUtil(object):
                 size = str(round(mb, 2)) + "mb"
         return size
 
-
     @staticmethod
-    def GetLookScaleModel(category, w, h, mat="jpg"):
+    def GetLookScaleModel(category, w, h, mat="jpg", tags=None, manualOverride=None):
+        if not config.CanWaifu2x:
+            return {}
+        if isinstance(manualOverride, dict) and manualOverride.get("model_name"):
+            data = ToolUtil.GetModelByIndex(
+                manualOverride.get("model_name", Setting.LookModelName.value),
+                manualOverride.get("scale", Setting.LookScale.value),
+                mat,
+            )
+            if not data:
+                return {}
+            if min(w, h) > 3000:
+                data["scale"] = 1
+            elif min(w, h) > 2000:
+                data["scale"] = 1.5
+            data["rule_name"] = "手动覆盖"
+            data["rule_reason"] = "当前阅读临时手动覆盖"
+            return data
+
+        if Setting.LookUseSrRules.value:
+            from tools.sr_rules import SrRuleEngine
+            match = SrRuleEngine.Evaluate(
+                w, h,
+                categories=category,
+                tags=tags,
+                scene="look",
+                check_availability=True,
+                fallback_model=Setting.LookModelName.value,
+            )
+            if not match.should_sr:
+                return {}
+            data = ToolUtil.GetModelByIndex(match.model_name, match.scale, mat)
+            if not data:
+                return {}
+            data["rule_name"] = match.rule_name
+            data["rule_reason"] = match.reason
+            data["is_rule"] = True
+            return data
+
         data = ToolUtil.GetModelByIndex(Setting.LookModelName.value, Setting.LookScale.value, mat)
+        if not data:
+            return {}
         # 放大倍数不能过大，如果图片超过4k了，QImage无法显示出来，bug
         if min(w, h) > 3000:
             data["scale"] = 1
@@ -157,11 +238,36 @@ class ToolUtil(object):
         return data
 
     @staticmethod
-    def GetDownloadScaleModel(w, h, mat):
-        dot = w * h
-        # 条漫不放大
+    def GetDownloadScaleModel(w, h, mat, categories=None, tags=None):
         if not config.CanWaifu2x:
             return {}
+        if Setting.DownloadUseSrRules.value:
+            from tools.sr_rules import SrRuleEngine
+            match = SrRuleEngine.Evaluate(
+                w, h,
+                categories=categories,
+                tags=tags,
+                scene="download",
+                check_availability=True,
+                fallback_model=Setting.DownloadModelName.value,
+            )
+            if not match.should_sr:
+                return {
+                    "skip_sr": True,
+                    "scale": 0,
+                    "model": 0,
+                    "model_name": "",
+                    "format": mat,
+                    "rule_name": match.rule_name,
+                    "rule_reason": match.reason,
+                }
+            data = ToolUtil.GetModelByIndex(match.model_name, match.scale, mat)
+            if not data:
+                return {}
+            data["rule_name"] = match.rule_name
+            data["rule_reason"] = match.reason
+            data["is_rule"] = True
+            return data
         return ToolUtil.GetModelByIndex(Setting.DownloadModelName.value, Setting.DownloadScale.value, mat)
 
     @staticmethod
@@ -294,135 +400,72 @@ class ToolUtil(object):
 
     @staticmethod
     def GetAnimationFormat(data):
+        if not data:
+            return ""
+        from tools.image_codec import ProbeImage
+        info = ProbeImage(data)
+        if info is not None:
+            return info[2].upper() if info[3] else ""
+
         if ToolUtil.IsJxlAnimated(data):
             return "JXL"
-        try:
-            import pillow_jxl
-            import pillow_avif
-        except Exception as es:
-            Log.Error(es)
-        try:
-            from PIL import Image
-            from io import BytesIO
-            with (
-                BytesIO(data) as buffer,
-                Image.open(buffer) as img,
-            ):
-                format = ""
-                if getattr(img, "is_animated", False):
-                    format = img.format or ""
-                return format
-        except Exception as es:
-            Log.Error(es)
         return ""
 
+    @timed
     @staticmethod
     def GetPictureSize(data):
         if not data:
             return 0, 0, "jpg", False
 
-        try:
-            import pillow_jxl
-            import pillow_avif
-        except Exception as es:
-            Log.Error(es)
+        from tools.image_codec import ProbeImage
+        info = ProbeImage(data)
+        if info is not None:
+            return info
 
-        try:
-            from PIL import Image
-            from io import BytesIO
-            with (
-                BytesIO(data) as buffer,
-                Image.open(buffer) as img,
-            ):
-                isAnima = getattr(img, "is_animated", False)
-                if img.format.upper() == "PNG":
-                    mat = "png"
-                elif img.format.upper() == "GIF":
-                    mat = "gif"
-                elif img.format.upper() == "WEBP":
-                    mat = "webp"
-                elif img.format.upper() == "JXL":
-                    mat = "jxl"
-                    if not isAnima:
-                        isAnima = ToolUtil.IsJxlAnimated(data)
-                elif img.format.upper() == "AVIF":
-                    mat = "avif"
-                elif img.format.upper() == "JPEG":
-                    mat = "jpg"
-                else:
-                    mat = img.format.lower()
-                exif = img.getexif()
-                orientation = exif.get(274, 1)  # 默认值为 1（正常方向）
-                width, height = img.width, img.height
-                if orientation in (5, 6, 7, 8):
-                    width, height = height, width  # 互换宽高
-                return width, height, mat, isAnima
-        except Exception as es:
-            jxlInfo = ToolUtil.ParseJxlHeader(data)
-            if jxlInfo:
-                return jxlInfo[0], jxlInfo[1], "jxl", jxlInfo[2]
-            Log.Error(es)
+        jxlInfo = ToolUtil.ParseJxlHeader(data)
+        if jxlInfo:
+            return jxlInfo[0], jxlInfo[1], "jxl", jxlInfo[2]
         return 0, 0, "jpg", False
 
     @staticmethod
     def GetCanUseData(data):
-        from qt_owner import QtOwner
-        try:
-            import pillow_jxl
-            import pillow_avif
-        except Exception as es:
-            Log.Error(es)
+        if not data:
+            return data
+        from tools.image_codec import HasSrDecodeRaw, HasSrAnimDecoder, ProbeImage, ConvertBySr
+        if HasSrDecodeRaw() and HasSrAnimDecoder():
+            return data
 
-        try:
-            from PIL import Image
-            from io import BytesIO
-            with (
-                BytesIO(data) as buffer,
-                Image.open(buffer) as img,
-            ):
-                if img.format.lower() in ToolUtil.QtNeedConvertFormat and img.format.lower() not in QtOwner().allSupportFmt:
-                    if getattr(img, "is_animated", False):
-                        isSuc, newData = ToolUtil.ConvertPicture(data, "webp", isAni=True)
-                        if isSuc:
-                            return newData
-                    toMat = "PNG"
-                    newBuffer = BytesIO()
-                    img.save(newBuffer, format=toMat)
-                    newData = newBuffer.getvalue()
-                    newBuffer.close()
-                    return newData
-                else:
-                    return data
-        except Exception as es:
-            Log.Error(es)
+        from qt_owner import QtOwner
+        info = ProbeImage(data)
+        if info is None:
+            return data
+        _, _, mat, isAni = info
+        if mat in ToolUtil.QtNeedConvertFormat and mat not in QtOwner().allSupportFmt:
+            target = "webp" if isAni else "png"
+            isSuc, newData = ConvertBySr(data, target)
+            if isSuc:
+                return newData
+            isSuc, newData = ToolUtil.ConvertPicture(data, target, isAni=isAni)
+            if isSuc:
+                return newData
         return data
 
     @staticmethod
     def GetCanConvertUseData(data):
-        try:
-            import pillow_jxl
-            import pillow_avif
-        except Exception as es:
-            Log.Error(es)
-
-        try:
-            from PIL import Image
-            from io import BytesIO
-            with (
-                BytesIO(data) as buffer,
-                Image.open(buffer) as img,
-            ):
-                if img.format.lower() in ToolUtil.SrNeedConvertFormat:
-                    toMat = "PNG"
-                    newBuffer = BytesIO()
-                    img.save(newBuffer, format=toMat)
-                    newData = newBuffer.getvalue()
-                    newBuffer.close()
-                    return newData
-                else:
-                    return data
-        except Exception as es:
-            Log.Error(es)
+        if not data:
+            return data
+        from tools.image_codec import ProbeImage, ConvertBySr
+        info = ProbeImage(data)
+        if info is None:
+            return data
+        _, _, mat, isAni = info
+        if ToolUtil.IsSrNeedConvertFormat(mat):
+            isSuc, newData = ConvertBySr(data, "png")
+            if isSuc:
+                return newData
+            isSuc, newData = ToolUtil.ConvertPicture(data, "png", isAni=isAni)
+            if isSuc:
+                return newData
         return data
 
     # @staticmethod
@@ -438,6 +481,7 @@ class ToolUtil(object):
     # def GetModelAndScale(model):
     #     if not model:
     #         return "cunet", 1, 1
+    #     index = model.get('index', 0)
     #     scale = model.get('scale', 0)
     #     noise = model.get('noise', 0)
     #     if index == 0:
@@ -454,53 +498,45 @@ class ToolUtil(object):
     def GetModelByIndex(modelName, scale, mat="jpg"):
         if not config.CanWaifu2x:
             return {}
+        from tools.sr_models import SrModelManager
         data = {"scale": scale}
-        from sr_vulkan import sr_vulkan as sr
-        data["model"] = getattr(sr, modelName, 0)
+        data["model"] = SrModelManager.ResolveModelIndex(modelName)
         data["model_name"] = modelName
         return data
 
     @staticmethod
     def GetShowModelName(name):
-        if "WAIFU2X_CUNET" in name:
-            return "Waifu2x(cunet)"
-        elif "WAIFU2X_ANIME" in name:
-            return "Waifu2x(anime)"
-        elif "WAIFU2X_PHOTO" in name:
-            return "Waifu2x(photo)"
-        elif "REALCUGAN_PRO" in name:
-            return "Realcugan(pro)"
-        elif "REALCUGAN_SE" in name:
-            return "Realcugan(se)"
-        elif "REALSR" in name:
-            return "RealSR"
-        elif "REALESRGAN_X4PLUSANIME" in name:
-            return "X4plusAnime"
-        elif "REALESRGAN_X4PLUS" in name:
-            return "X4Plus"
-        elif "REALESRGAN_ANIMAVIDEOV3" in name:
-            return "AnimaVideoV3"
-        return name
+        from tools.sr_models import SrModelManager
+        return SrModelManager.GetDisplayName(name)
+
+    _WIN_RESERVED_NAMES = frozenset({
+        "CON", "PRN", "AUX", "NUL",
+        *(f"COM{i}" for i in range(1, 10)),
+        *(f"LPT{i}" for i in range(1, 10)),
+    })
 
     @staticmethod
     def GetCanSaveName(name):
-        # 限制文件夹名称为255/3的长度
-        return str(re.sub('[\\\/:*?"<>|\0\t\r\n]', '', name).rstrip(".").strip(" "))[:254//3-1].rstrip(".").strip(" ")
+        # 限制文件夹名称为255/3的长度，防止路径穿越与 Windows 保留设备名
+        cleaned = re.sub(r'[\x00-\x1f\\/:*?"<>|]', '', str(name or ''))
+        cleaned = cleaned[:254 // 3 - 1].strip(" .")
+        if not cleaned or cleaned in (".", ".."):
+            return "_"
+        stem = cleaned.split(".", 1)[0].upper()
+        if stem in ToolUtil._WIN_RESERVED_NAMES:
+            cleaned = "_" + cleaned
+        return cleaned
 
     @staticmethod
     def LoadCachePicture(filePath):
         try:
             c = CTime()
             path = ""
-            for mat in ToolUtil.AllUseFormat:
-                if filePath[-4:] in ToolUtil.AllUseFormat:
-                    path = filePath
-                    mat = filePath[-4:]
-                elif filePath[-5:] in ToolUtil.AllUseFormat:
-                    path = filePath
-                    mat = filePath[-5:]
-                else:
-                    path = filePath + mat
+            if ToolUtil._HasKnownPictureExt(filePath):
+                candidates = [filePath]
+            else:
+                candidates = [filePath + mat for mat in ToolUtil.AllUseFormat]
+            for path in candidates:
                 if not os.path.isfile(path):
                     continue
                 data = None
@@ -517,134 +553,84 @@ class ToolUtil(object):
         return None
 
     @staticmethod
-    def SavePicture(data, path, format):
-        if path and not os.path.isdir(os.path.dirname(path)):
-            os.makedirs(os.path.dirname(path), exist_ok=True)
+    def _AtomicWriteBytes(path, data):
+        parentDir = os.path.dirname(path)
+        if parentDir:
+            os.makedirs(parentDir, exist_ok=True)
+        tmpPath = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+        try:
+            with open(tmpPath, "wb") as f:
+                f.write(data)
+            os.replace(tmpPath, path)
+        except Exception:
+            try:
+                if os.path.exists(tmpPath):
+                    os.remove(tmpPath)
+            except OSError:
+                pass
+            raise
 
+    @staticmethod
+    def SavePicture(data, path, format):
         if path and data:
             path = ToolUtil.GetPictureName(path, format)
-            with open(path, "wb+") as f:
-                f.write(data)
+            ToolUtil._AtomicWriteBytes(path, data)
 
     @staticmethod
-    def SaveConvertPicture(data, path, format, isAni, rawFormat=""):
-        if path and not os.path.isdir(os.path.dirname(path)):
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-
+    def SaveConvertPicture(data, path, format, isAni=False, rawFormat=""):
         from qt_owner import QtOwner
+        from tools.image_codec import NormalizeFormat
         if path and data:
-            newFormat = QtOwner().GetConvertFmtRule(rawFormat or format)
-            if isAni and newFormat not in ToolUtil.AnimaFormat:
-                newFormat = format
+            normFormat = NormalizeFormat(format) or format
+            normRaw = NormalizeFormat(rawFormat) if rawFormat else normFormat
+            newFormat = QtOwner().GetConvertFmtRule(normRaw, isAni=isAni)
+            if isAni and newFormat not in ToolUtil.GetConvertAnimaFormats():
+                newFormat = normFormat
 
-            if newFormat != format and newFormat in ToolUtil.AllFormatStr:
+            if newFormat != normFormat and newFormat in ToolUtil.AllFormatStr:
                 isSuc, newData = ToolUtil.ConvertPicture(data, newFormat, isAni)
-                if path[-4:] in ToolUtil.AllUseFormat:
-                    path = path[:-4]
-                elif path[-5:] in ToolUtil.AllUseFormat:
-                    path = path[:-5]
+                path = ToolUtil._StripKnownPictureExt(path)
                 if isSuc:
                     path = ToolUtil.GetPictureName(path, newFormat)
                 else:
-                    path = ToolUtil.GetPictureName(path, format)
+                    path = ToolUtil.GetPictureName(path, normFormat)
             else:
                 newData = data
-                path = ToolUtil.GetPictureName(path, format)
-            with open(path, "wb+") as f:
-                f.write(newData)
+                path = ToolUtil.GetPictureName(path, normFormat)
+            ToolUtil._AtomicWriteBytes(path, newData)
 
     @staticmethod
-    def SaveDownloadPicture(data, path, format, isAni):
-        if path and not os.path.isdir(os.path.dirname(path)):
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-
+    def SaveDownloadPicture(data, path, format, isAni=False):
         from qt_owner import QtOwner
+        from tools.image_codec import NormalizeFormat
         if path and data:
-            newFormat = QtOwner().GetDownFmtRule(format)
-            if isAni and newFormat not in ToolUtil.AnimaFormat:
-                newFormat = format
+            normFormat = NormalizeFormat(format) or format
+            newFormat = QtOwner().GetDownFmtRule(normFormat, isAni=isAni)
+            if isAni and newFormat not in ToolUtil.GetConvertAnimaFormats():
+                newFormat = normFormat
 
-            if newFormat != format and newFormat in ToolUtil.AllFormatStr:
+            if newFormat != normFormat and newFormat in ToolUtil.AllFormatStr:
                 isSuc, newData = ToolUtil.ConvertPicture(data, newFormat, isAni)
-                if path[-4:] in ToolUtil.AllUseFormat:
-                    path = path[:-4]
-                elif path[-5:] in ToolUtil.AllUseFormat:
-                    path = path[:-5]
+                path = ToolUtil._StripKnownPictureExt(path)
                 if isSuc:
                     path = ToolUtil.GetPictureName(path, newFormat)
                 else:
-                    path = ToolUtil.GetPictureName(path, format)
+                    path = ToolUtil.GetPictureName(path, normFormat)
             else:
                 newData = data
-                path = ToolUtil.GetPictureName(path, format)
-            with open(path, "wb+") as f:
-                f.write(newData)
+                path = ToolUtil.GetPictureName(path, normFormat)
+            ToolUtil._AtomicWriteBytes(path, newData)
 
     @staticmethod
     def ConvertPicture(data, fmt, isAni=False):
-        try:
-            import pillow_jxl
-            import pillow_avif
-        except Exception as es:
-            Log.Error(es)
-        try:
-            from PIL import Image
-            from io import BytesIO
-            with (
-                BytesIO(data) as buffer,
-                BytesIO() as output_io,
-                Image.open(buffer) as img,
-            ):
-                imgFmt = fmt
-                if not isAni:
-                    if fmt.lower() == "jpg" and img.mode in ("RGBA", "P"):
-                        img = img.convert("RGB")
-                    if fmt.lower() == "jpg":
-                        imgFmt = "JPEG"
-                    if fmt.lower() == "apng":
-                        imgFmt = "PNG"
-                    img.save(output_io, format=imgFmt)
-                    jpeg_bytes = output_io.getvalue()
-                    return True, jpeg_bytes
-                else:
-                    frames = []
-                    durations = []
-                    if fmt.lower() == "apng":
-                        imgFmt = "PNG"
-                    for frame_idx in range(getattr(img, "n_frames", 1)):
-                        img.seek(frame_idx)
-                        rgba_frame = img.convert("RGBA")
-                        frames.append(rgba_frame)
-                        durations.append(img.info.get("duration", 100))
-                    if not frames:
-                        return False, data
-                    loop = img.info.get("loop", 0)  # 0 表示无限循环
-                    frames[0].save(
-                        output_io,
-                        format=imgFmt,
-                        save_all=True,
-                        append_images=frames[1:],
-                        duration=durations,
-                        loop=loop,
-                        quality=80,
-                    )
-                    jpeg_bytes = output_io.getvalue()
-                    return True, jpeg_bytes
-        except Exception as es:
-            Log.Error(es)
-        return False, data
+        from tools.image_codec import ConvertImageBytes
+        return ConvertImageBytes(data, fmt, isAni=isAni)
 
     @staticmethod
     def GetPictureName(path, format):
-        if path:
-            if path[-4:] in ToolUtil.AllUseFormat:
-                pass
-            elif path[-5:] in ToolUtil.AllUseFormat:
-                pass
-            else:
-                path = path + "." + format
+        if path and not ToolUtil._HasKnownPictureExt(path):
+            path = path + "." + format
         return path
-
 
     @staticmethod
     def IsHaveFile(filePath):
@@ -708,94 +694,11 @@ class ToolUtil(object):
         s = s.replace(' ', '&emsp;')
         return s
 
-    # @staticmethod
-    # def ParseBookInfo(data, bookId):
-    #     soup = BeautifulSoup(data, features="lxml")
-    #     from tools.book import BookInfo
-    #     book = BookInfo()
-    #     book.baseInfo.bookId = bookId
-    #     infos = soup.find_all("div", class_="p-t-5 p-b-5")
-    #     for tag in infos:
-    #         data = tag.text.replace("\n", "").strip()
-    #         data = re.split('[:：]', data, maxsplit=1)
-    #         if len(data) < 2:
-    #             continue
-    #         data[0] = data[0].strip()
-    #         data[1] = data[1].strip()
-    #         if ToolUtil.IsSameName(data[0], "叙述"):
-    #             book.pageInfo.des = data[1]
-    #         elif ToolUtil.IsSameName(data[0], "頁數"):
-    #             book.pageInfo.pages = int(data[1])
-    #         elif ToolUtil.IsSameName(data[0], "上架日期"):
-    #             mo = re.search(r"(\d{4}-\d{1,2}-\d{1,2})", data[1])
-    #             book.pageInfo.createDate = mo.group()
-    #         elif ToolUtil.IsSameName(data[0], "更新日期"):
-    #             mo = re.search(r"(\d{4}-\d{1,2}-\d{1,2})", data[1])
-    #             book.pageInfo.updateDate = mo.group()
-    #         # print(data[0], data[1])
-    #     tag = soup.find("img", class_="lazy_img img-responsive")
-    #     book.baseInfo.coverUrl = tag.attrs.get("src", "")
-    #     tag = soup.find("div", itemprop="name")
-    #     if tag:
-    #         book.baseInfo.title = tag.h1.text
-    #
-    #     tag = soup.find("li", class_="p-t-5 p-b-5", id="")
-    #     mo = re.search(r"\d+", tag.text)
-    #     if mo:
-    #         book.pageInfo.commentNum = int(mo.group())
-    #
-    #     isFavorite = False
-    #     tag = soup.find("span", class_="col btn collect-btn btn-primary")
-    #     if tag:
-    #         isFavorite = True
-    #
-    #     infos = soup.find_all("div", class_="tag-block")
-    #     for tag in infos:
-    #         data = re.split('[:：]', tag.text.strip("\n"))
-    #         if len(data) < 2:
-    #             continue
-    #         if ToolUtil.IsSameName(data[0], "作者"):
-    #             book.baseInfo.authorList = data[1].strip().strip("\n").split("\n")
-    #         elif ToolUtil.IsSameName(data[0], "标签"):
-    #             book.baseInfo.tagList = data[1].strip().strip("\n").split("\n")
-    #     epsTag = soup.find("ul", class_="btn-toolbar")
-    #     from tools.book import BookEps
-    #     if not epsTag:
-    #         # 不分章节
-    #         epsInfo = BookEps()
-    #         epsInfo.title = "第一章"
-    #         epsInfo.epsUrl = "/photo/{}".format(bookId)
-    #         book.pageInfo.epsInfo[0] = epsInfo
-    #     else:
-    #         infos = epsTag.find_all("a")
-    #         index = 0
-    #         for tag in infos:
-    #             epsUrl = tag.attrs.get("href")
-    #             text = tag.li.text.strip("\n")
-    #             epsText = text.split("\n")
-    #             epsInfo = BookEps()
-    #             epsInfo.epsUrl = epsUrl
-    #             if len(epsText) == 3:
-    #                 epsIndex = epsText[0]
-    #                 epsTitle = epsText[1]
-    #                 epsTime = epsText[2]
-    #                 epsInfo.title = epsIndex
-    #                 epsInfo.epsName = epsTitle
-    #                 epsInfo.time = epsTime
-    #
-    #                 book.pageInfo.epsInfo[index] = epsInfo
-    #                 index += 1
-    #             elif len(epsText) == 4:
-    #                 epsIndex = epsText[0]
-    #                 epsTitle = epsText[1] + epsText[2]
-    #                 epsTime = epsText[3]
-    #                 epsInfo.title = epsIndex
-    #                 epsInfo.epsName = epsTitle
-    #                 epsInfo.time = epsTime
-    #                 book.pageInfo.epsInfo[index] = epsInfo
-    #                 index += 1
-    #
-    #     return isFavorite, book
+    @staticmethod
+    def GetPictureFormat(data):
+        _, _, mat, _ = ToolUtil.GetPictureSize(data)
+        return mat or "jpg"
+
 
     @staticmethod
     def ParseBookInfo(v):
@@ -1382,93 +1285,90 @@ class ToolUtil(object):
             num = num * 2 + 2
         return num
 
-    # 图片分割合成
+
+    @staticmethod
+    def _SegmentWithQt(imgData, num, toFormat=""):
+        from PySide6.QtCore import QBuffer, QIODevice
+        from PySide6.QtGui import QImage, QPainter
+        srcImg = QImage()
+        if not srcImg.loadFromData(imgData):
+            return imgData
+        w, h = srcImg.width(), srcImg.height()
+        if w <= 0 or h <= 0:
+            return imgData
+        desImg = QImage(w, h, srcImg.format())
+        painter = QPainter(desImg)
+        try:
+            rem = h % num
+            copyHeight = h // num
+            blocks = []
+            totalH = 0
+            for i in range(num):
+                endH = copyHeight * (i + 1) + (rem if i == num - 1 else 0)
+                blocks.append((totalH, endH))
+                totalH = endH
+            dstY = 0
+            for start, end in reversed(blocks):
+                coH = end - start
+                painter.drawImage(0, dstY, srcImg, 0, start, w, coH)
+                dstY += coH
+        finally:
+            painter.end()
+        fmt = (toFormat or ToolUtil.GetPictureFormat(imgData) or "jpg").upper()
+        if fmt == "JPG":
+            fmt = "JPEG"
+        buf = QBuffer()
+        buf.open(QIODevice.WriteOnly)
+        if desImg.save(buf, fmt):
+            return bytes(buf.data())
+        return imgData
+
+    # 图片分割合成（使用 sr_vulkan.convertSlices 原生释放 GIL 处理）
     @staticmethod
     def SegmentationPicture(imgData, epsId, scramble_id, bookId):
         num = ToolUtil.GetSegmentationNum(epsId, scramble_id, bookId)
-        if num <= 1:
+        if num <= 1 or not imgData:
             return imgData
+        try:
+            from tools.image_codec import GetSrModule
+            sr = GetSrModule()
+            if sr is not None and hasattr(sr, "convertSlices"):
+                res = sr.convertSlices(imgData, num)
+                if isinstance(res, dict) and res.get("data"):
+                    return res["data"]
+                err = res.get("error") if isinstance(res, dict) else res
+                Log.Warn(f"sr_vulkan.convertSlices failed, fallback to Qt: {err}")
+        except Exception as es:
+            Log.Warn(f"sr_vulkan.convertSlices exception, fallback to Qt: {es}")
+        return ToolUtil._SegmentWithQt(imgData, num)
 
-        from PIL import Image
-        from io import BytesIO
-        src = BytesIO(imgData)
-        srcImg = Image.open(src)
-
-        size = (width, height) = srcImg.size
-        desImg = Image.new(srcImg.mode, size)
-        format = srcImg.format
-
-        rem = height % num
-        copyHeight = math.floor(height / num)
-        block = []
-        totalH = 0
-        for i in range(num):
-            h = copyHeight * (i + 1)
-            if i == num - 1:
-                h += rem
-            block.append((totalH, h))
-            totalH = h
-
-        h = 0
-        for start, end in reversed(block):
-            coH = end - start
-            temp_img = srcImg.crop((0, start, width, end))
-            desImg.paste(temp_img, (0, h, width, h + coH))
-            h += coH
-
-        srcImg.close()
-        src.close()
-
-        des = BytesIO()
-        desImg.save(des, format)
-        value = des.getvalue()
-        desImg.close()
-        des.close()
-        return value
-
-    # 图片分割合成
+    # 图片分割合成并写入磁盘
     @staticmethod
     def SegmentationPictureToDisk(imgData, epsId, scramble_id, bookId, path, toFormat):
         num = ToolUtil.GetSegmentationNum(epsId, scramble_id, bookId)
-
-        from PIL import Image
-        from io import BytesIO
-        src = BytesIO(imgData)
-        srcImg = Image.open(src)
-        if num <= 1:
-            srcImg.save(path, toFormat)
-            return True
-
-        size = (width, height) = srcImg.size
-        desImg = Image.new(srcImg.mode, size)
-        format = srcImg.format
-
-        rem = height % num
-        copyHeight = math.floor(height / num)
-        block = []
-        totalH = 0
-        for i in range(num):
-            h = copyHeight * (i + 1)
-            if i == num - 1:
-                h += rem
-            block.append((totalH, h))
-            totalH = h
-
-        h = 0
-        for start, end in reversed(block):
-            coH = end - start
-            temp_img = srcImg.crop((0, start, width, end))
-            desImg.paste(temp_img, (0, h, width, h + coH))
-            h += coH
-
-        srcImg.close()
-        src.close()
-
-        # des = BytesIO()
-        desImg.save(path, toFormat)
-        # value = des.getvalue()
-        # desImg.close()
-        # des.close()
+        fmt = (toFormat or "").lower()
+        if fmt == "jpeg":
+            fmt = "jpg"
+        data = imgData
+        if num > 1 and imgData:
+            try:
+                from tools.image_codec import GetSrModule
+                sr = GetSrModule()
+                if sr is not None and hasattr(sr, "convertSlices"):
+                    res = sr.convertSlices(imgData, num, format=fmt)
+                    if isinstance(res, dict) and res.get("data"):
+                        ToolUtil._AtomicWriteBytes(path, res["data"])
+                        return True
+            except Exception as es:
+                Log.Warn(f"sr_vulkan.convertSlices to disk exception: {es}")
+            data = ToolUtil._SegmentWithQt(imgData, num, toFormat=fmt)
+        elif fmt:
+            converted = ToolUtil.ConvertPicture(imgData, fmt)
+            if converted:
+                data = converted
+        if not data:
+            return False
+        ToolUtil._AtomicWriteBytes(path, data)
         return True
 
     @staticmethod
@@ -1621,39 +1521,23 @@ class ToolUtil(object):
     @staticmethod
     def IsipAddress(hostname) -> bool:
         if isinstance(hostname, bytes):
-            # IDN A-label bytes are ASCII compatible.
-            hostname = hostname.decode("ascii")
-        _IPV4_PAT = r"(?:[0-9]{1,3}\.){3}[0-9]{1,3}"
-        _IPV4_RE = re.compile("^" + _IPV4_PAT + "$")
-        _HEX_PAT = "[0-9A-Fa-f]{1,4}"
-        _LS32_PAT = "(?:{hex}:{hex}|{ipv4})".format(hex=_HEX_PAT, ipv4=_IPV4_PAT)
-        _subs = {"hex": _HEX_PAT, "ls32": _LS32_PAT}
-        _variations = [
-            #                            6( h16 ":" ) ls32
-            "(?:%(hex)s:){6}%(ls32)s",
-            #                       "::" 5( h16 ":" ) ls32
-            "::(?:%(hex)s:){5}%(ls32)s",
-            # [               h16 ] "::" 4( h16 ":" ) ls32
-            "(?:%(hex)s)?::(?:%(hex)s:){4}%(ls32)s",
-            # [ *1( h16 ":" ) h16 ] "::" 3( h16 ":" ) ls32
-            "(?:(?:%(hex)s:)?%(hex)s)?::(?:%(hex)s:){3}%(ls32)s",
-            # [ *2( h16 ":" ) h16 ] "::" 2( h16 ":" ) ls32
-            "(?:(?:%(hex)s:){0,2}%(hex)s)?::(?:%(hex)s:){2}%(ls32)s",
-            # [ *3( h16 ":" ) h16 ] "::"    h16 ":"   ls32
-            "(?:(?:%(hex)s:){0,3}%(hex)s)?::%(hex)s:%(ls32)s",
-            # [ *4( h16 ":" ) h16 ] "::"              ls32
-            "(?:(?:%(hex)s:){0,4}%(hex)s)?::%(ls32)s",
-            # [ *5( h16 ":" ) h16 ] "::"              h16
-            "(?:(?:%(hex)s:){0,5}%(hex)s)?::%(hex)s",
-            # [ *6( h16 ":" ) h16 ] "::"
-            "(?:(?:%(hex)s:){0,6}%(hex)s)?::",
-        ]
-        _IPV6_PAT = "(?:" + "|".join([x % _subs for x in _variations]) + ")"
-        _UNRESERVED_PAT = r"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._\-~"
-        _ZONE_ID_PAT = "(?:%25|%)(?:[" + _UNRESERVED_PAT + "]|%[a-fA-F0-9]{2})+"
-        _IPV6_ADDRZ_PAT = r"\[" + _IPV6_PAT + r"(?:" + _ZONE_ID_PAT + r")?\]"
-        _BRACELESS_IPV6_ADDRZ_RE = re.compile("^" + _IPV6_ADDRZ_PAT[2:-2] + "$")
-        return bool(_IPV4_RE.match(hostname) or _BRACELESS_IPV6_ADDRZ_RE.match(hostname))
+            try:
+                hostname = hostname.decode("ascii")
+            except UnicodeDecodeError:
+                return False
+        if not isinstance(hostname, str) or not hostname:
+            return False
+        candidate = hostname.strip()
+        if candidate.startswith("[") and candidate.endswith("]"):
+            candidate = candidate[1:-1]
+        # 兼容 IPv6 zone id（如 fe80::1%eth0 或 fe80::1%25eth0）
+        if "%" in candidate:
+            candidate = candidate.split("%", 1)[0]
+        try:
+            ipaddress.ip_address(candidate)
+            return True
+        except ValueError:
+            return False
 
     @staticmethod
     def HasIpv6() -> bool:

@@ -363,7 +363,9 @@ class BookInfoView(QtWidgets.QWidget, Ui_BookInfo, QtTaskBase):
             self.isFavorite = bool(isFavorite)
             assert isinstance(info, BookInfo)
             for author in info.baseInfo.authorList:
-                self.autorList.AddItem(author)
+                author = str(author or "").strip()
+                if author:
+                    self.autorList.AddItem(author)
             if info.related_list:
                 self.commandLinkButton.setVisible(True)
 
@@ -392,11 +394,17 @@ class BookInfoView(QtWidgets.QWidget, Ui_BookInfo, QtTaskBase):
             # for name in info.categories:
             #     self.categoriesList.AddItem(name)
             for name in info.baseInfo.tagList:
-                self.AddTags(name)
+                name = str(name or "").strip()
+                if name:
+                    self.AddTags(name)
             for name in info.baseInfo.workList:
-                self.AddTags(Str.GetStr(Str.WorksName)  + "#"+name)
+                name = str(name or "").strip()
+                if name:
+                    self.AddTags(Str.GetStr(Str.WorksName) + "#" + name)
             for name in info.baseInfo.actorList:
-                self.AddTags(Str.GetStr(Str.ActorsName)  + "#"+name)
+                name = str(name or "").strip()
+                if name:
+                    self.AddTags(Str.GetStr(Str.ActorsName) + "#" + name)
             # self.starButton.setText(str(info.totalLikes))
             # self.views.setText(str(info.totalViews))
             # self.isFavorite = info.isFavourite
@@ -641,7 +649,7 @@ class BookInfoView(QtWidgets.QWidget, Ui_BookInfo, QtTaskBase):
             self.picture.setText(Str.GetStr(Str.LoadingFail))
         return
 
-    def Waifu2xPictureBack(self, data, waifuId, index, tick):
+    def Waifu2xPictureBack(self, data, waifuId, index, tick, modelIndex=0):
         if data:
             pic = QtGui.QPixmap()
             pic.loadFromData(data)
@@ -711,8 +719,8 @@ class BookInfoView(QtWidgets.QWidget, Ui_BookInfo, QtTaskBase):
             return
         path = os.path.join(Setting.GetCachePath(), "book_new/{}".format(self.bookId))
         waifuPath = os.path.join(Setting.GetCachePath(), "waifu2x/book/{}".format(self.bookId))
-        isClear = QMessageBox.information(self, Str.GetStr(Str.ClearCache), Str.GetStr(Str.ConfirmClearBookCache).format(path, waifuPath), QtWidgets.QMessageBox.Yes|QtWidgets.QMessageBox.No)
-        if isClear == QtWidgets.QMessageBox.Yes:
+        from component.dialog.bika_message_dialog import BikaMessageDialog
+        if BikaMessageDialog.Confirm(self, Str.GetStr(Str.ClearCache), Str.GetStr(Str.ConfirmClearBookCache).format(path, waifuPath)):
             if not Setting.SavePath.value:
                 return
             if os.path.isdir(path):

@@ -55,6 +55,15 @@
     <file>icon/loading.gif</file>
     <file>icon/logo_round.png</file>
     <file>icon/placeholder_avatar.png</file>
+    <file>icon/bika_change_pwd.png</file>
+    <file>icon/bika_confirm.png</file>
+    <file>icon/bika_dialog_mini.png</file>
+    <file>icon/bika_empty_state.png</file>
+    <file>icon/bika_exit.png</file>
+    <file>icon/bika_help.png</file>
+    <file>icon/bika_login_hide.png</file>
+    <file>icon/bika_login_normal.png</file>
+    <file>icon/bika_register_mascot.png</file>
     <file>icon/new.svg</file>
     <file>icon/sign.svg</file>
     <file>icon/upload.svg</file>

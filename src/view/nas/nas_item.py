@@ -6,6 +6,7 @@ from config.setting import Setting
 from qt_owner import QtOwner
 from task.qt_task import QtTaskBase
 from task.task_upload import QtUpTask
+from tools.status import Status
 from tools.str import Str
 from tools.tool import ToolUtil
 
@@ -23,6 +24,7 @@ class NasUploadItem(QtTaskBase):
     Pause = Str.CvPause
     Error = Str.CvError
     WaitXmlInfo = Str.CvXMLInfo
+    SpaceEps = Str.SpaceEps
 
     def __init__(self):
         QtTaskBase.__init__(self)
@@ -31,7 +33,7 @@ class NasUploadItem(QtTaskBase):
         self.title = ""
         self.tick = int(time.time())                #
         self.status = self.Pause       # 状态
-        self.statusMsg = 0             # 无用
+        self.statusMsg = 0
         self.tableRow = 0                # 索引
 
         self.epsIds = []                 # 所有完成的章节
@@ -45,6 +47,13 @@ class NasUploadItem(QtTaskBase):
         if not nasInfo:
             return False
         return nasInfo.compress_index == 1
+
+    @property
+    def isPdf(self):
+        nasInfo = QtOwner().owner.nasView.nasDict.get(self.nasId)
+        if not nasInfo:
+            return False
+        return nasInfo.compress_index == 2
 
     @property
     def completeNum(self):
@@ -105,13 +114,18 @@ class NasUploadItem(QtTaskBase):
     def UploadSucCallBack(self):
         self.type += 1
         if self.type > QtUpTask.Upload:
-            st, nexEpsId = self.GetNextEps()
-            if st != Str.Ok:
-                return st
-            if self.curPreUpIndex >= 0:
-                self.epsIds.append(self.curPreUpIndex)
-            self.curPreUpIndex = nexEpsId
-            return Str.CvUpload
+            st = self.UploadNextEps()
+            return st
+        return Str.CvUpload
+
+    def UploadNextEps(self):
+        if self.curPreUpIndex >= 0 and self.curPreUpIndex not in self.epsIds:
+            self.epsIds.append(self.curPreUpIndex)
+        st, nexEpsId = self.GetNextEps()
+        if st != Str.Ok:
+            return st
+        self.curPreUpIndex = nexEpsId
+        self.type = 1
         return Str.CvUpload
 
     def GetNextEps(self):
@@ -128,9 +142,6 @@ class NasUploadItem(QtTaskBase):
         # desFile
         # upPath
         params = ("", "", "", "")
-        st = self.CheckIsOk()
-        if st != Str.Ok:
-            return st, params
         downloadInfo = QtOwner().downloadView.downloadDict.get(self.bookId)
         if not downloadInfo:
             return Str.CvWaitDown, params
@@ -141,6 +152,10 @@ class NasUploadItem(QtTaskBase):
                 return st, params
             self.type = 1
             self.curPreUpIndex = epsId
+
+        st = self.CheckIsOk()
+        if st != Str.Ok:
+            return st, params
 
         if self.curPreUpIndex not in downloadInfo.epsInfo:
             return Str.CvWaitDown, params
@@ -179,8 +194,10 @@ class NasUploadItem(QtTaskBase):
             tick = int(time.time())
             day = time.strftime('%Y-%m-%d', time.localtime(tick))
             upPath = nasInfo.path + "/" + day + "/"
-        if self.isCbz:
-            desFile = desFile.replace(".zip", ".cbz")
+        if self.isCbz and desFile.endswith(".zip"):
+            desFile = desFile[:-4] + ".cbz"
+        elif self.isPdf and desFile.endswith(".zip"):
+            desFile = desFile[:-4] + ".pdf"
 
         return Str.CvUpload, (nasInfo, srcDir, desFile, upPath)
 
@@ -200,6 +217,10 @@ class NasUploadItem(QtTaskBase):
             self.curPreUpIndex = downloadInfo.epsIds[0]
         if self.curPreUpIndex not in downloadInfo.epsInfo:
             return Str.CvWaitDown
+
+        if downloadInfo.IsSpaceEps(self.curPreUpIndex):
+            return Str.SpaceEps
+
         isDownload = downloadInfo.IsEpsComplete(self.curPreUpIndex)
         if not isDownload:
             return Str.CvWaitDown
@@ -223,7 +244,7 @@ class NasInfoItem(QtTaskBase):
         self.type = 0
         self.user = ""
         self.passwd = ""
-        self.compress_index = 0  # 压缩方式 0: zip, 1: cbz
+        self.compress_index = 0  # 压缩方式 0: zip, 1: cbz, 2: pdf
         self.save_index = 0      #
         self.dir_index = 0       # 目录设置
         self.is_waifu2x = 0
@@ -236,6 +257,10 @@ class NasInfoItem(QtTaskBase):
         return self.compress_index == 1
 
     @property
+    def isPdf(self):
+        return self.compress_index == 2
+
+    @property
     def showTitle(self):
         if self.is_waifu2x:
             return self.title + "(waifu2x)"
@@ -244,4 +269,6 @@ class NasInfoItem(QtTaskBase):
     def GetCompressName(self):
         if self.compress_index == 0:
             return "zip"
+        if self.compress_index == 2:
+            return "pdf"
         return "cbz"

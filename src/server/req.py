@@ -331,24 +331,53 @@ class ServerReq(object):
                 masked[k] = v
         return masked
 
+    @staticmethod
+    def _MaskUrl(url):
+        if not isinstance(url, str) or not url:
+            return url
+        return re.sub(r"([?&](?:token|access_token|authorization)=)[^&#\s]+", r"\1***", url, flags=re.IGNORECASE)
+
+    @staticmethod
+    def _MaskParams(params):
+        if not isinstance(params, dict):
+            return params
+        masked = {}
+        for k, v in params.items():
+            kl = str(k).lower()
+            if any(s in kl for s in ("password", "passwd", "token", "secret", "authorization")):
+                masked[k] = "***" if v else ""
+            else:
+                masked[k] = v
+        return masked
+
     def GetPri(self):
         ech = False
         if CurlOpt.ECH in self.curl_opt:
             ech = True
+        safeUrl = self._MaskUrl(self.url)
         if Setting.LogIndex.value <= 1:
-            return "{}, ech:{}, url:{}, ip:{}, h3:{}".format(self.__class__.__name__, ech, self.url, self.ipList, self.isH3)
+            return "{}, ech:{}, url:{}, ip:{}, h3:{}, proxy:{}".format(
+                self.__class__.__name__, ech, safeUrl, self.ipList, self.isH3, self._MaskProxy(self.proxy)
+            )
         headers = dict()
         if self.headers:
             for k, v in self.headers.items():
-                if str(k).lower() in ("authorization", "cookie"):
+                kl = str(k).lower()
+                if kl in ("authorization", "cookie", "token"):
                     headers[k] = "***" if v else ""
+                elif kl == "referer" and isinstance(v, str):
+                    headers[k] = self._MaskUrl(v)
                 else:
                     headers[k] = v
         proxy = self._MaskProxy(self.proxy)
         params = self.params
         if isinstance(self, (LoginReq2, RegisterReq, RegisterVerifyMailReq, ResetPasswordReq)):
             params = {}
-        return "{}, ech:{}, url:{}, ip:{}, proxy:{}, method:{}, headers:{}, params:{}".format(self.__class__.__name__, ech, self.url, self.ipList, proxy, self.method, headers, params)
+        else:
+            params = self._MaskParams(params)
+        return "{}, ech:{}, url:{}, ip:{}, proxy:{}, method:{}, headers:{}, params:{}".format(
+            self.__class__.__name__, ech, safeUrl, self.ipList, proxy, self.method, headers, params
+        )
 
     def __str__(self):
         return self.GetPri()
@@ -1431,8 +1460,8 @@ class GetEchConfigReq(ServerReq):
         self.params = self.build_dns_query(domain, GetEchConfigReq.TYPE_HTTPS)
         self.headers = headers
         self.isParseRes = False
-        self.resetUrl = dohAddress[1:]
-        self.resetCnt = len(dohAddress)
+        self.resetUrl = dohAddress[1:] if dohAddress else []
+        self.resetCnt = len(self.resetUrl)
         # self.resetUrl = ["https://parse.jpacg.cc/jmserve", "https://parse2.jpacg.cc/jmserve"]
         # self.resetCnt = 3
 
@@ -1452,6 +1481,8 @@ class SpeedTestPingReq(ServerReq):
         self.headers['expires'] = '0'
         self.headers['pragma'] = 'no-cache'
         self.headers["authorization"] = ""
+        self.userName = ""
+        self.cookies = {}
         self.isReload = False
         self.timeout = 5
 
@@ -1467,6 +1498,8 @@ class SpeedTestPing2Req(ServerReq):
         self.headers['expires'] = '0'
         self.headers['pragma'] = 'no-cache'
         self.headers["authorization"] = ""
+        self.userName = ""
+        self.cookies = {}
         self.isReload = False
         self.timeout = 5
 

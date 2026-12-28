@@ -1,12 +1,16 @@
 from functools import partial
 
-from PySide6 import QtWidgets
-from PySide6.QtCore import Qt, QPersistentModelIndex
-from PySide6.QtGui import QCursor
-from PySide6.QtWidgets import QListWidgetItem, QMenu, QApplication, QFrame, QListWidget, QMessageBox
+from PySide6.QtCore import QEvent, Qt, QPersistentModelIndex, QRect, QTimer
+from PySide6.QtGui import QCursor, QPainter, QPalette, QPixmap
+from PySide6.QtWidgets import QListWidgetItem, QMenu, QApplication, QListView
 
+from component.dialog.bika_message_dialog import BikaMessageDialog
 from component.list.base_list_widget import BaseListWidget
-from component.widget.comic_item_widget import ComicItemWidget
+from component.list.comic_item_delegate import (
+    COMIC_CARD_ROLE,
+    ComicCardData,
+    ComicItemDelegate,
+)
 from config import config
 from config.setting import Setting
 from qt_owner import QtOwner
@@ -17,25 +21,33 @@ from tools.tool import ToolUtil
 
 
 class ComicListWidget(BaseListWidget):
+    _emptyPixmap = None
+
     def __init__(self, parent):
         BaseListWidget.__init__(self, parent)
         self.resize(800, 600)
-        # self.setMinimumHeight(400)
-
-        self.setFrameShape(QFrame.NoFrame)  # 无边框
-        self.setFlow(QListWidget.LeftToRight)  # 从左到右
+        self.setFrameShape(QListView.NoFrame)
+        self.setFlow(QListView.LeftToRight)
         self.setWrapping(True)
-        self.setResizeMode(QListWidget.Adjust)
+        self.setResizeMode(QListView.Adjust)
         self.setContextMenuPolicy(Qt.CustomContextMenu)
         self.customContextMenuRequested.connect(self.SelectMenuBook)
-        # self.doubleClicked.connect(self.OpenBookInfo)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.itemClicked.connect(self.SelectItem)
+        self.setItemDelegate(ComicItemDelegate(self))
+        self.setMouseTracking(True)
+        self.viewport().setMouseTracking(True)
+        self.viewport().setAttribute(Qt.WidgetAttribute.WA_Hover, True)
+        self._hoveredRow = -1
+        self._pendingLazyLoads = []
+        self._lazyLoadScheduled = False
+        self._ApplyViewportBackground()
+
         self.isDelMenu = False
-        self.isMoveMenu = False
         self.isGame = False
         self.isLocal = False
         self.isLocalEps = False
+        self.isMoveMenu = False
         self.openMenu = False
         self.isLocalFavorite = False
         self.isFavorite = False
@@ -45,13 +57,190 @@ class ComicListWidget(BaseListWidget):
         self.isCanBatch = True
         self.isOpenBatch = False
 
+    @classmethod
+    def _GetEmptyPixmap(cls):
+        if cls._emptyPixmap is None:
+            pm = QPixmap(":/png/icon/bika_empty_state.png")
+            if not pm.isNull():
+                pm.setDevicePixelRatio(2.0)
+            cls._emptyPixmap = pm
+        return cls._emptyPixmap
+
+    def _HasVisibleItems(self) -> bool:
+        for row in range(self.count()):
+            item = self.item(row)
+            if item is not None and not item.isHidden():
+                return True
+        return False
+
+    def _ShouldShowEmptyState(self) -> bool:
+        return not self.isLoadingPage and not self._HasVisibleItems()
+
+    def _ApplyViewportBackground(self):
+        vp = self.viewport()
+        if vp is None:
+            return
+        bg = ComicItemDelegate._GetPalette()["bg_base"]
+        pal = vp.palette()
+        pal.setColor(QPalette.ColorRole.Base, bg)
+        pal.setColor(QPalette.ColorRole.Window, bg)
+        vp.setPalette(pal)
+        vp.setAutoFillBackground(True)
+        vp.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
+
+    def _UpdateCardItem(self, item):
+        if item is None:
+            return
+        idx = self.indexFromItem(item)
+        if idx.isValid():
+            self.viewport().update(self.visualRect(idx))
+
+    def _ScheduleLazyLoad(self, index):
+        if index is None or not index.isValid():
+            return
+        self._pendingLazyLoads.append(QPersistentModelIndex(index))
+        if not self._lazyLoadScheduled:
+            self._lazyLoadScheduled = True
+            QTimer.singleShot(0, self._FlushLazyLoads)
+
+    def _FlushLazyLoads(self):
+        self._lazyLoadScheduled = False
+        pending = self._pendingLazyLoads
+        self._pendingLazyLoads = []
+        for pIdx in pending:
+            if pIdx.isValid():
+                self.LoadingPicture(pIdx.row())
+
+    def GetCardData(self, itemOrIndex):
+        if itemOrIndex is None:
+            return None
+        if isinstance(itemOrIndex, QListWidgetItem):
+            card = itemOrIndex.data(COMIC_CARD_ROLE)
+            return card if isinstance(card, ComicCardData) else None
+        if hasattr(itemOrIndex, "isValid") and itemOrIndex.isValid():
+            card = itemOrIndex.data(COMIC_CARD_ROLE)
+            return card if isinstance(card, ComicCardData) else None
+        return None
+
+    def itemWidget(self, item):
+        card = self.GetCardData(item)
+        if card is not None:
+            return card
+        return BaseListWidget.itemWidget(self, item)
+
+    def indexWidget(self, index):
+        card = self.GetCardData(index)
+        if card is not None:
+            return card
+        return BaseListWidget.indexWidget(self, index)
+
+    def changeEvent(self, event):
+        BaseListWidget.changeEvent(self, event)
+        if event.type() in (QEvent.Type.StyleChange, QEvent.Type.PaletteChange):
+            ComicItemDelegate.ResetThemeCache()
+            self._ApplyViewportBackground()
+            self.viewport().update()
+
+    def mouseMoveEvent(self, event):
+        idx = self.indexAt(event.position().toPoint())
+        row = idx.row() if idx.isValid() else -1
+        if row != self._hoveredRow:
+            oldRow = self._hoveredRow
+            self._hoveredRow = row
+            if oldRow >= 0 and oldRow < self.count():
+                oldIdx = self.model().index(oldRow, 0)
+                if oldIdx.isValid():
+                    self.viewport().update(self.visualRect(oldIdx))
+            if row >= 0:
+                self.viewport().update(self.visualRect(idx))
+                self.viewport().setCursor(Qt.CursorShape.PointingHandCursor)
+            else:
+                self.viewport().unsetCursor()
+        BaseListWidget.mouseMoveEvent(self, event)
+
+    def scrollContentsBy(self, dx: int, dy: int) -> None:
+        BaseListWidget.scrollContentsBy(self, dx, dy)
+        if dx != 0 or dy != 0:
+            vp = self.viewport()
+            if vp is not None:
+                if self._hoveredRow >= 0:
+                    pos = vp.mapFromGlobal(QCursor.pos())
+                    if vp.rect().contains(pos):
+                        idx = self.indexAt(pos)
+                        self._hoveredRow = idx.row() if idx.isValid() else -1
+                    else:
+                        self._hoveredRow = -1
+                dpr = vp.devicePixelRatioF() or 1.0
+                if abs(dy * dpr - round(dy * dpr)) > 1e-3 or abs(dx * dpr - round(dx * dpr)) > 1e-3:
+                    vp.update()
+
+    def leaveEvent(self, event):
+        if self._hoveredRow >= 0:
+            oldRow = self._hoveredRow
+            self._hoveredRow = -1
+            if oldRow < self.count():
+                oldIdx = self.model().index(oldRow, 0)
+                if oldIdx.isValid():
+                    self.viewport().update(self.visualRect(oldIdx))
+            self.viewport().unsetCursor()
+        BaseListWidget.leaveEvent(self, event)
+
+    def UpdateState(self, isLoading=False):
+        BaseListWidget.UpdateState(self, isLoading)
+        self.viewport().update()
+
+    def clear(self) -> None:
+        self._pendingLazyLoads.clear()
+        self._hoveredRow = -1
+        if self.viewport() is not None:
+            self.viewport().unsetCursor()
+        BaseListWidget.clear(self)
+        self.viewport().update()
+
+    def resizeEvent(self, event):
+        BaseListWidget.resizeEvent(self, event)
+        if self._ShouldShowEmptyState():
+            self.viewport().update()
+
+    def paintEvent(self, event):
+        vp = self.viewport()
+        if vp is not None:
+            bgPainter = QPainter(vp)
+            bgPainter.fillRect(event.rect(), ComicItemDelegate._GetPalette()["bg_base"])
+            bgPainter.end()
+        BaseListWidget.paintEvent(self, event)
+        if not self._ShouldShowEmptyState():
+            return
+        pm = self._GetEmptyPixmap()
+        if pm is None or pm.isNull():
+            return
+        vpRect = self.viewport().rect()
+        if vpRect.width() < 40 or vpRect.height() < 40:
+            return
+        dpr = pm.devicePixelRatio() or 1.0
+        targetW = int(round(pm.width() / dpr))
+        targetH = int(round(pm.height() / dpr))
+        maxW = max(1, vpRect.width() - 24)
+        maxH = max(1, vpRect.height() - 24)
+        if targetW > maxW or targetH > maxH:
+            scale = min(maxW / targetW, maxH / targetH)
+            targetW = max(1, int(round(targetW * scale)))
+            targetH = max(1, int(round(targetH * scale)))
+        x = vpRect.x() + (vpRect.width() - targetW) // 2
+        y = vpRect.y() + max(12, int(round((vpRect.height() - targetH) * 0.46)))
+        painter = QPainter(self.viewport())
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        painter.drawPixmap(QRect(x, y, targetW, targetH), pm)
+        painter.end()
+
     def OpenBatch(self):
         self.isOpenBatch = True
         for row in range(0, self.count()):
             item = self.item(row)
             w = self.itemWidget(item)
-            assert isinstance(w, ComicItemWidget)
-            w.SetSelect(False)
+            if w:
+                w.SetSelect(False)
         return
 
     def CloseBatch(self):
@@ -59,29 +248,29 @@ class ComicListWidget(BaseListWidget):
         for row in range(0, self.count()):
             item = self.item(row)
             w = self.itemWidget(item)
-            assert isinstance(w, ComicItemWidget)
-            w.SetSelect(None)
+            if w:
+                w.SetSelect(None)
         return
 
     def BatchAll(self):
         for row in range(0, self.count()):
             item = self.item(row)
             w = self.itemWidget(item)
-            assert isinstance(w, ComicItemWidget)
-            if isinstance(w.rawBook, BookInfo):
-                if isinstance(w.rawBook.baseInfo.tagList, list):
-                    tags = ",".join(w.rawBook.baseInfo.tagList)
-                else:
-                    tags = w.rawBook.baseInfo.tagList
+            if not w:
+                continue
+            if w.rawBook:
+                rawTags = getattr(w.rawBook, "tags", None)
+                if rawTags is None and hasattr(w.rawBook, "baseInfo"):
+                    rawTags = w.rawBook.baseInfo.tagList
+                tags = ",".join(rawTags) if isinstance(rawTags, list) else (rawTags or "")
 
-                if isinstance(w.rawBook.baseInfo.category, list):
-                    category = ",".join(w.rawBook.baseInfo.category)
-                else:
-                    category = w.rawBook.baseInfo.category
-                if QtOwner().IsInFilter(category, tags, w.rawBook.baseInfo.title):
-                    isFilter = True
-                else:
-                    isFilter = False
+                rawCats = getattr(w.rawBook, "categories", None)
+                if rawCats is None and hasattr(w.rawBook, "baseInfo"):
+                    rawCats = w.rawBook.baseInfo.category
+                category = ",".join(rawCats) if isinstance(rawCats, list) else (rawCats or "")
+
+                title = getattr(w.rawBook, "title", "") or (w.rawBook.baseInfo.title if hasattr(w.rawBook, "baseInfo") else "")
+                isFilter = bool(QtOwner().IsInFilter(category, tags, title))
             else:
                 isFilter = False
             if not isFilter:
@@ -97,14 +286,11 @@ class ComicListWidget(BaseListWidget):
                 num += 1
         return num
 
-
     def SelectMenuBook(self, pos):
         index = self.indexAt(pos)
         widget = self.indexWidget(index)
         if index.isValid() and widget:
-            assert isinstance(widget, ComicItemWidget)
             popMenu = QMenu(self)
-
             if not self.isOpenBatch:
                 if not self.isLocal:
                     action = popMenu.addAction(Str.GetStr(Str.Open))
@@ -145,10 +331,10 @@ class ComicListWidget(BaseListWidget):
                     action = popMenu.addAction(Str.GetStr(Str.Download))
                     action.triggered.connect(partial(self.DownloadHandler, index))
 
-                if self.isDelMenu:
+                if self.isDelMenu and not self.isLocalFavorite and not self.isLocal:
                     action = popMenu.addAction(Str.GetStr(Str.Delete))
                     action.triggered.connect(partial(self.DelHandler, index))
-                if self.isMoveMenu:
+                if self.isMoveMenu and not self.isLocalFavorite and not self.isLocal:
                     action = popMenu.addAction(Str.GetStr(Str.Move))
                     action.triggered.connect(partial(self.MoveHandler, index))
                 if self.openMenu:
@@ -169,7 +355,7 @@ class ComicListWidget(BaseListWidget):
             else:
                 num = self.GetAllSelectNum()
                 if num > 0:
-                    action = popMenu.addAction(Str.GetStr(Str.SelectAll)+ f"({num})")
+                    action = popMenu.addAction(Str.GetStr(Str.SelectAll) + f"({num})")
                 else:
                     action = popMenu.addAction(Str.GetStr(Str.SelectAll))
                 action.triggered.connect(self.BatchAll)
@@ -190,7 +376,7 @@ class ComicListWidget(BaseListWidget):
                         action = popMenu.addAction(Str.GetStr(Str.DownloadAll))
                         action.triggered.connect(self.OpenBookDownloadAll)
 
-                if self.isDelMenu :
+                if self.isDelMenu:
                     action = popMenu.addAction(Str.GetStr(Str.BatchDelete))
                     action.triggered.connect(self.BatchDelHandler)
                 if self.isMoveMenu:
@@ -202,19 +388,18 @@ class ComicListWidget(BaseListWidget):
 
                 action = popMenu.addAction(Str.GetStr(Str.CloseBatchModel))
                 action.triggered.connect(self.CloseBatch)
-
             popMenu.exec_(QCursor.pos())
         return
 
     def AddBookItemByBook(self, v, isShowHistory=False, isShowToolButton=False):
-        from tools.book import BookInfo
         assert isinstance(v, BookInfo)
         title = v.baseInfo.title
         url = v.baseInfo.coverUrl
         _id = v.baseInfo.id
         categories = ",".join(v.baseInfo.category)
         if isShowHistory:
-            info = QtOwner().owner.historyView.GetHistory(_id)
+            owner = QtOwner().owner
+            info = owner.historyView.GetHistory(_id) if owner is not None else None
             if info:
                 if v.localMaxEps - 1 > info.epsId:
                     isShowToolButton = True
@@ -225,120 +410,99 @@ class ComicListWidget(BaseListWidget):
             tags = ",".join(v.baseInfo.tagList)
         else:
             tags = ""
-        isShiled = QtOwner().IsInFilter(categories, tags, title)
+        isShiled = QtOwner().IsInFilter(categories, tags, title) if QtOwner().owner is not None else False
         self.AddBookItem(_id, title, categories, url, isShowToolButton=isShowToolButton, isShiled=isShiled, rawBook=v)
 
     def AddBookByLocal(self, v, category=""):
         from task.task_local import LocalData
         assert isinstance(v, LocalData)
         index = self.count()
-        widget = ComicItemWidget()
-        widget.toolButton.hide()
-        widget.setFocusPolicy(Qt.NoFocus)
-        widget.id = v.id
+        card = ComicCardData(ownerList=self)
+        card.id = v.id
         title = v.title
-        widget.index = index
-        widget.title = v.title
-        widget.picNum = v.picCnt
-        widget.url = v.file
+        card.index = index
+        card.title = v.title
+        card.picNum = v.picCnt
+        card.url = v.file
+        accent = QtOwner().GetSemanticColor("accent")
         if len(v.eps) > 0:
-            fontColor = "<font color={}>{}</font>".format(QtOwner().GetThemeColor(), "(" + str(len(v.eps)) + "E)")
+            fontColor = "<font color={}>{}</font>".format(accent, "(" + str(len(v.eps)) + "E)")
         else:
-            fontColor = "<font color={}>{}</font>".format(QtOwner().GetThemeColor(), "(" + str(v.picCnt) + "P)")
+            fontColor = "<font color={}>{}</font>".format(accent, "(" + str(v.picCnt) + "P)")
         if v.lastReadTime:
             categories = "{} {}".format(ToolUtil.GetUpdateStrByTick(v.lastReadTime), Str.GetStr(Str.Looked))
-
-            widget.timeLabel.setText(categories)
+            card.timeLabel.setText(categories)
+            card.starButton.setVisible(False)
         else:
-            widget.timeLabel.setVisible(False)
-            widget.starButton.setVisible(False)
+            card.timeLabel.setVisible(False)
+            card.starButton.setVisible(False)
 
-        widget.categoryLabel.setVisible(False)
+        card.categoryLabel.setVisible(False)
         if category:
-            widget.categoryLabel.setText(category)
-            widget.categoryLabel.setVisible(True)
+            card.categoryLabel.setText(category)
+            card.categoryLabel.setVisible(True)
 
-        widget.SetTitle(title, fontColor)
+        card.toolButton.setVisible(False)
+        card.SetTitle(title, fontColor)
+        card.picLabel.setText(Str.GetStr(Str.LoadingPicture))
+
         item = QListWidgetItem(self)
+        card._item = item
         item.setFlags(item.flags() & ~Qt.ItemIsSelectable)
-        item.setSizeHint(widget.sizeHint())
-        self.setItemWidget(item, widget)
-        widget.picLabel.setText(Str.GetStr(Str.LoadingPicture))
-        widget.PicLoad.connect(self.LoadingPicture)
+        item.setData(COMIC_CARD_ROLE, card)
+        item.setSizeHint(card.sizeHint())
 
     def AddBookItemByHistory(self, v):
         _id = v.bookId
         title = v.name
-        path = v.path
         url = v.url
         categories = "{} {}".format(ToolUtil.GetUpdateStrByTick(v.tick), Str.GetStr(Str.Looked))
         self.AddBookItem(_id, title, categories, url)
 
     def AddBookItem(self, _id, title, categoryStr="", url="", isShowToolButton=False, isShiled=False, rawBook=None):
         index = self.count()
-        widget = ComicItemWidget(isShiled=isShiled)
-        widget.setFocusPolicy(Qt.NoFocus)
-        widget.title = title
-        widget.category = categoryStr
-
-        widget.id = _id
-        widget.url = url
-        widget.index = index
-        widget.timeLabel.setVisible(False)
+        card = ComicCardData(isShiled=isShiled, ownerList=self)
+        card.id = _id
+        card.title = title
+        card.category = categoryStr
+        card.url = url
+        card.path = ToolUtil.GetRealPath(_id, "cover")
+        card.index = index
+        card.rawBook = rawBook
+        card.timeLabel.setVisible(False)
         if rawBook:
-            widget.rawBook = rawBook
             if isinstance(rawBook, BookInfo) and rawBook.baseInfo.addTime:
                 updateStr = ToolUtil.GetUpdateStrByTick(rawBook.baseInfo.addTime) + Str.GetStr(Str.Update)
-                widget.timeLabel.setText(updateStr)
-                widget.timeLabel.setVisible(True)
+                card.timeLabel.setText(updateStr)
+                card.timeLabel.setVisible(True)
 
-        if not isShowToolButton:
-            widget.toolButton.hide()
-        widget.categoryLabel.setText(categoryStr)
-        widget.SetTitle(title, "")
-        widget.path = ToolUtil.GetRealPath(_id, "cover")
-        widget.starButton.setVisible(False)
-        # if updated_at:
-        #     dayStr = ToolUtil.GetUpdateStr(updated_at)
-        #     updateStr = dayStr + Str.GetStr(Str.Update)
-        #     widget.timeLabel.setText(updateStr)
-        #     widget.timeLabel.setVisible(True)
-        # else:
-        #     widget.timeLabel.setVisible(False)
-
-        # if likesCount:
-        #     widget.starButton.setText(str(likesCount))
-        #     widget.starButton.setVisible(True)
-        # else:
-        #     widget.starButton.setVisible(False)
-
-        # if pagesCount:
-        #     title += "<font color=#d5577c>{}</font>".format("("+str(pagesCount)+"P)")
-        # if finished:
-        #     title += "<font color=#d5577c>{}</font>".format("({})".format(Str.GetStr(Str.ComicFinished)))
+        card.toolButton.setVisible(bool(isShowToolButton))
+        card.categoryLabel.setText(categoryStr)
+        card.starButton.setVisible(False)
+        card.SetTitle(title, "")
+        if not isShiled:
+            card.picLabel.setText(Str.GetStr(Str.LoadingPicture))
 
         item = QListWidgetItem(self)
+        card._item = item
         item.setFlags(item.flags() & ~Qt.ItemIsSelectable)
-        item.setSizeHint(widget.sizeHint())
-        self.setItemWidget(item, widget)
-        if not isShiled:
-            widget.picLabel.setText(Str.GetStr(Str.LoadingPicture))
-        widget.PicLoad.connect(self.LoadingPicture)
-        # if url and config.IsLoadingPicture:
-        #     self.AddDownloadTask(url, widget.path, completeCallBack=self.LoadingPictureComplete, backParam=index)
+        item.setData(COMIC_CARD_ROLE, card)
+        item.setSizeHint(card.sizeHint())
 
     def DelBookID(self, bookID):
         for row in range(0, self.count()):
             item = self.item(row)
             w = self.itemWidget(item)
-            if w.id == bookID:
+            if w and w.id == bookID:
                 item.setHidden(True)
                 break
+        self.viewport().update()
 
     def LoadingPicture(self, index):
         item = self.item(index)
         widget = self.itemWidget(item)
-        assert isinstance(widget, ComicItemWidget)
+        if not widget:
+            return
         otherParams = {"bookId": widget.id, "type": "cover"}
         self.AddDownloadTask(widget.url, widget.path, completeCallBack=self.LoadingPictureComplete, backParam=index, otherParams=otherParams)
 
@@ -348,37 +512,33 @@ class ComicListWidget(BaseListWidget):
             widget = self.itemWidget(item)
             if not widget:
                 return
-            assert isinstance(widget, ComicItemWidget)
             widget.SetPicture(data)
             indexModel = self.indexFromItem(item)
             self.ConvertQImage(widget, data, indexModel)
             if Setting.CoverIsOpenWaifu.value:
                 self.Waifu2xPicture(indexModel, True)
-            pass
         else:
             item = self.item(index)
             widget = self.itemWidget(item)
             if not widget:
                 return
-            assert isinstance(widget, ComicItemWidget)
             widget.SetPictureErr(status)
         return
 
-    def ConvertQImage(self, widget: ComicItemWidget, data, indexModel):
+    def ConvertQImage(self, widget, data, indexModel):
         toW = widget.picLabel.width()
         toH = widget.picLabel.height()
-        widget.cacheImageTaskId = self.AddQImageTask(data, self.devicePixelRatio(), toW, toH, 0,
-                                                self.ConvertQImageBack, QPersistentModelIndex(indexModel))
+        widget.cacheImageTaskId = self.AddQImageTask(
+            data, self.devicePixelRatio(), toW, toH, 0,
+            self.ConvertQImageBack, QPersistentModelIndex(indexModel), roundRadius=8.0
+        )
 
     def ConvertQImageBack(self, data, indexModel):
-        # item = self.item(index)
-        # widget = self.itemWidget(item)
         if not indexModel.isValid():
             return
         widget = self.indexWidget(indexModel)
         if not widget:
             return
-        assert isinstance(widget, ComicItemWidget)
         widget.cacheImageTaskId = 0
         widget.SetQImage(data)
         return
@@ -387,7 +547,8 @@ class ComicListWidget(BaseListWidget):
         if not self.isOpenBatch:
             assert isinstance(item, QListWidgetItem)
             widget = self.itemWidget(item)
-            assert isinstance(widget, ComicItemWidget)
+            if not widget:
+                return
             if widget.isShiled:
                 QtOwner().ShowError(Str.GetStr(Str.Hidden))
                 return
@@ -401,35 +562,32 @@ class ComicListWidget(BaseListWidget):
                 if self.isOpen2:
                     QtOwner().OpenBookInfo2(widget.id)
                 else:
-                    QtOwner().OpenBookInfo(widget.id, widget.GetTitle())
+                    QtOwner().OpenBookInfo(widget.id)
         else:
             assert isinstance(item, QListWidgetItem)
             widget = self.itemWidget(item)
-            assert isinstance(widget, ComicItemWidget)
-            widget.SwitchSelect()
+            if widget:
+                widget.SwitchSelect()
         return
 
     def OpenBookInfoHandler(self, index):
         widget = self.indexWidget(index)
         if widget:
-            assert isinstance(widget, ComicItemWidget)
             if self.isOpen2:
                 QtOwner().OpenBookInfo2(widget.id)
             else:
-                QtOwner().OpenBookInfo(widget.id, widget.GetTitle())
+                QtOwner().OpenBookInfo(widget.id)
             return
 
     def OpenPicture(self, index):
         widget = self.indexWidget(index)
         if widget:
-            assert isinstance(widget, ComicItemWidget)
             QtOwner().OpenWaifu2xTool(widget.picData)
             return
 
     def ReDownloadPicture(self, index):
         widget = self.indexWidget(index)
         if widget:
-            assert isinstance(widget, ComicItemWidget)
             if widget.url and config.IsLoadingPicture:
                 widget.SetPicture("")
                 item = self.itemFromIndex(index)
@@ -437,17 +595,14 @@ class ComicListWidget(BaseListWidget):
                 widget.picLabel.setText(Str.GetStr(Str.LoadingPicture))
                 otherParams = {"bookId": widget.id, "type": "cover"}
                 self.AddDownloadTask(widget.url, widget.path, completeCallBack=self.LoadingPictureComplete, backParam=count, isReload=True, otherParams=otherParams)
-                pass
 
     def Waifu2xPicture(self, index, isIfSize=False):
         widget = self.indexWidget(index)
-        assert isinstance(widget, ComicItemWidget)
         if widget and widget.picData:
-            w, h, mat,_ = ToolUtil.GetPictureSize(widget.picData)
+            w, h, mat, _ = ToolUtil.GetPictureSize(widget.picData)
             if max(w, h) <= Setting.CoverMaxNum.value or not isIfSize:
                 model = ToolUtil.GetModelByIndex(Setting.CoverLookModelName.value, Setting.CoverLookScale.value, mat)
                 widget.isWaifu2xLoading = True
-
                 otherParams = {"bookId": widget.id, "type": "cover"}
                 if self.isLocal:
                     self.AddConvertTask(widget.path, widget.picData, model, self.Waifu2xPictureBack, QPersistentModelIndex(index), noSaveCache=True, otherParams=otherParams)
@@ -456,17 +611,15 @@ class ComicListWidget(BaseListWidget):
 
     def CancleWaifu2xPicture(self, indexModel):
         widget = self.indexWidget(indexModel)
-        assert isinstance(widget, ComicItemWidget)
-        if widget.isWaifu2x and widget.picData:
+        if widget and widget.isWaifu2x and widget.picData:
             widget.SetPicture(widget.picData)
             self.ConvertQImage(widget, widget.picData, indexModel)
 
-    def Waifu2xPictureBack(self, data, waifuId, indexModel, tick):
+    def Waifu2xPictureBack(self, data, waifuId, indexModel, tick, modelIndex=0):
         if not indexModel.isValid():
             return
         widget = self.indexWidget(indexModel)
         if data and widget:
-            assert isinstance(widget, ComicItemWidget)
             widget.SetWaifu2xData(data)
             self.ConvertQImage(widget, data, indexModel)
         return
@@ -474,29 +627,24 @@ class ComicListWidget(BaseListWidget):
     def CopyHandler(self, index):
         widget = self.indexWidget(index)
         if widget:
-            assert isinstance(widget, ComicItemWidget)
             data = widget.GetTitle() + str("\r\n")
             clipboard = QApplication.clipboard()
             data = data.strip("\r\n")
             clipboard.setText(data)
-        pass
 
     def BatchMoveHandler(self):
         allIds = []
         for row in range(0, self.count()):
             item = self.item(row)
             w = self.itemWidget(item)
-            assert isinstance(w, ComicItemWidget)
-            if w.isSelect and not item.isHidden():
+            if w and w.isSelect and not item.isHidden():
                 allIds.append(w.id)
-
         if allIds and hasattr(self, "BatchMoveCallBack"):
             self.BatchMoveCallBack(allIds)
 
     def MoveHandler(self, index):
         widget = self.indexWidget(index)
         if widget:
-            assert isinstance(widget, ComicItemWidget)
             self.MoveCallBack(widget.id)
 
     def OpenBookDownloadAll(self):
@@ -504,26 +652,20 @@ class ComicListWidget(BaseListWidget):
         for row in range(0, self.count()):
             item = self.item(row)
             w = self.itemWidget(item)
-            assert isinstance(w, ComicItemWidget)
-            if w.isSelect and w.id and not item.isHidden():
-                allBooks.append(w.id)
-        QtOwner().OpenSomeDownload(allBooks)
+            if w and w.isSelect and w.rawBook and not item.isHidden():
+                allBooks.append(w.rawBook)
+        QtOwner().OpenDownloadAll(allBooks)
 
     def BatchDelHandler(self):
         allIds = []
         for row in range(0, self.count()):
             item = self.item(row)
             w = self.itemWidget(item)
-            assert isinstance(w, ComicItemWidget)
-            if w.isSelect and not item.isHidden():
+            if w and w.isSelect and not item.isHidden():
                 allIds.append(w.id)
-
         if allIds:
-            isShow = QMessageBox.information(self, Str.GetStr(Str.BatchDelete), Str.GetStr(Str.BatchDeleteNotice),
-                                             QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No)
-            if isShow != QtWidgets.QMessageBox.Yes:
+            if not BikaMessageDialog.Confirm(self, Str.GetStr(Str.BatchDelete), Str.GetStr(Str.BatchDeleteNotice)):
                 return
-
         if allIds and hasattr(self, "BatchDelCallBack"):
             self.BatchDelCallBack(allIds)
 
@@ -544,10 +686,8 @@ class ComicListWidget(BaseListWidget):
         for row in range(0, self.count()):
             item = self.item(row)
             w = self.itemWidget(item)
-            assert isinstance(w, ComicItemWidget)
-            if w.isSelect and w.rawBook and not item.isHidden():
+            if w and w.isSelect and w.rawBook and not item.isHidden():
                 allBooks.append(w.rawBook)
-
         if allBooks:
             allIds = []
             for book in allBooks:
@@ -570,22 +710,18 @@ class ComicListWidget(BaseListWidget):
         widget = self.indexWidget(index)
         if widget:
             QtOwner().OpenEpsInfo(widget.id)
-        pass
 
     def BatchNasUploadHandler(self, nasId):
         for row in range(0, self.count()):
             item = self.item(row)
             w = self.itemWidget(item)
-            assert isinstance(w, ComicItemWidget)
-            if w.isSelect and w.rawBook and not item.isHidden():
-                QtOwner().nasView.AddNasUpload(nasId, w.id)
-        pass
+            if w and w.isSelect and w.rawBook and not item.isHidden():
+                QtOwner().nasView.AddNasUploadCacheByBook(nasId, w.rawBook)
 
     def NasUploadHandler(self, nasId, index):
         widget = self.indexWidget(index)
-        if widget:
-            QtOwner().nasView.AddNasUpload(nasId, widget.id)
-        pass
+        if widget and widget.rawBook:
+            QtOwner().nasView.AddNasUploadCacheByBook(nasId, widget.rawBook)
 
     def OpenDirHandler(self, index):
         return

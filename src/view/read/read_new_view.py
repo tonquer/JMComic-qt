@@ -58,6 +58,7 @@ class ReadNewView(QtWidgets.QWidget):
         self.gridLayout.addWidget(self.frame)
         self.setMinimumSize(300, 300)
         self.category = []
+        self.tags = []
         self.isInit = False
         self.epsName = ""
 
@@ -114,9 +115,9 @@ class ReadNewView(QtWidgets.QWidget):
         return self.frame.scrollArea
 
     def retranslateUi(self, View):
+        from tools.sr_models import SrModelManager
         self.qtTool.retranslateUi(self.qtTool)
-        self.qtTool.modelNameButton.setText(ToolUtil.GetShowModelName(Setting.LookModelName.value))
-        self.qtTool.modelNameButton.setToolTip(Setting.LookModelName.value)
+        SrModelManager.SetModelButtonText(self.qtTool.modelNameButton, Setting.LookModelName.value)
 
     def SelectMenu(self, view):
         self.menuPos = QCursor.pos()
@@ -282,10 +283,15 @@ class ReadNewView(QtWidgets.QWidget):
         self.Clear()
         info = BookMgr().GetBook(bookId)
         if info:
-            self.category = info.categories[::]
+            self.category = list(info.categories or [])
+            self.tags = list(info.tags or [])
             # 添加一个阅读记录使用
             recordId = info.baseInfo.series_id if info.baseInfo.series_id else bookId
             isOffline or self.readTask.AddHttpTask(req.GetBookEpsInfoReq2(recordId, recordId, 0))
+        else:
+            self.category = []
+            self.tags = []
+        self.qtTool.ClearManualSrOverride()
 
         self.qtTool.checkBox.setChecked(Setting.IsOpenWaifu.value)
         self.qtTool.preDownWaifu2x.setChecked(Setting.PreDownWaifu2x.value)
@@ -312,6 +318,47 @@ class ReadNewView(QtWidgets.QWidget):
             config.IsTips = 0
             self.frame.InitHelp()
 
+    def _GetLocalBookCategories(self, v):
+        categories = []
+        seen = set()
+
+        def _append(raw):
+            if not raw:
+                return
+            if isinstance(raw, str):
+                items = [part.strip() for part in raw.replace("，", ",").split(",")]
+            elif isinstance(raw, (list, tuple, set)):
+                items = [str(part).strip() for part in raw if part is not None]
+            else:
+                items = [str(raw).strip()]
+            for item in items:
+                if item and item not in seen:
+                    seen.add(item)
+                    categories.append(item)
+
+        if v is not None:
+            owner = QtOwner().owner
+            localView = getattr(owner, "localReadView", None) if owner is not None else None
+            if localView is not None:
+                candidateIds = []
+                for bid in (getattr(v, "id", ""), getattr(v, "main_id", "")):
+                    if bid and bid not in candidateIds:
+                        candidateIds.append(bid)
+                getCats = getattr(localView, "GetBookCategories", None)
+                bookCatMap = getattr(localView, "bookCategory", None)
+                for bid in candidateIds:
+                    if callable(getCats):
+                        _append(getCats(bid))
+                    elif isinstance(bookCatMap, dict):
+                        _append(bookCatMap.get(bid, []))
+
+            _append(getattr(v, "category", ""))
+            curBook = self.cacheBook
+            if curBook is not None and curBook is not v:
+                _append(getattr(curBook, "category", ""))
+
+        return categories
+
     def OpenLocalPage(self, v, epsId=0, pageIndex=-1):
         if not v:
             return
@@ -327,6 +374,9 @@ class ReadNewView(QtWidgets.QWidget):
 
         self.isOffline = False
         self.isLocal = True
+        self.category = self._GetLocalBookCategories(v)
+        self.tags = []
+        self.qtTool.ClearManualSrOverride()
 
         self.qtTool.checkBox.setChecked(Setting.IsOpenWaifu.value)
         self.qtTool.preDownWaifu2x.setChecked(Setting.PreDownWaifu2x.value)
@@ -376,7 +426,11 @@ class ReadNewView(QtWidgets.QWidget):
         return
 
     def AddHistory(self):
+        if self.maxPic <= 0 or self.curIndex < 0:
+            return
         if self.isLocal:
+            if not self.cacheBook:
+                return
             assert isinstance(self.cacheBook, LocalData)
             self.cacheBook.lastIndex = self.curIndex
             self.cacheBook.lastReadTime = int(time.time())

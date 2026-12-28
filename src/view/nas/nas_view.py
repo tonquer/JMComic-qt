@@ -48,29 +48,45 @@ class NasView(QtWidgets.QWidget, Ui_Nas, NasStatus):
         self.tableWidget.doubleClicked.connect(self.OpenBookInfo)
         # self.tableWidget.horizontalHeader().sectionClicked.connect(self.Sort)
         self.order = {}
+        self.nasDict = {}
+        self._dbLoaded = False
+        self._pendingDelNasIds = set()
+        self._pendingDelUploadKeys = set()
         self.db = NasDb()
-        datas = self.db.LoadNasInfo(self)
-        self.nasDict = datas
-
-        datas = self.db.LoadUpload(self)
-        for task in datas.values():
-            self.downloadDict[task.key] = task
-            rowCont = self.tableWidget.rowCount()
-            task.tableRow = rowCont
-            self.tableWidget.insertRow(rowCont)
-            if task.status != task.Success:
-                task.status = task.Pause
-            self.UpdateTableItem(task)
 
         self.tableWidget.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         # self.tableWidget.horizontalHeader().setMinimumSectionSize(120)
         self.tableWidget.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
         # self.tableWidget.setColumnWidth(0, 40)
-        print(self.width())
         self.tableWidget.setColumnWidth(1, 200)
         self.tableWidget.setColumnWidth(2, 300)
         self.addButton.clicked.connect(self.OpenAddView)
         self.isInt = False
+        self.db.LoadAllAsync(self._OnNasLoaded)
+
+    def _OnNasLoaded(self, data):
+        nasDict, uploadDict = data
+        self._dbLoaded = True
+        for nid, info in (nasDict or {}).items():
+            if nid in self._pendingDelNasIds or nid in self.nasDict:
+                continue
+            self.nasDict[nid] = info
+        self.tableWidget.setUpdatesEnabled(False)
+        try:
+            for task in (uploadDict or {}).values():
+                if task.key in self._pendingDelUploadKeys or task.key in self.downloadDict:
+                    continue
+                self.downloadDict[task.key] = task
+                rowCont = self.tableWidget.rowCount()
+                task.tableRow = rowCont
+                self.tableWidget.insertRow(rowCont)
+                if task.status != task.Success:
+                    task.status = task.Pause
+                self.UpdateTableItem(task)
+        finally:
+            self.tableWidget.setUpdatesEnabled(True)
+        if self.isInt:
+            self.LoadNasInfo()
 
     def retranslateUi(self, Nas):
         self.listWidget.setStyleSheet("")
@@ -121,19 +137,21 @@ class NasView(QtWidgets.QWidget, Ui_Nas, NasStatus):
         if nasId not in self.nasDict:
             return
         nasInfo = self.nasDict[nasId]
-        isClear = QMessageBox.information(self, Str.GetStr(Str.DeleteNas), Str.GetStr(Str.ConfirmDeleteNas).format(nasInfo.title), QtWidgets.QMessageBox.Yes|QtWidgets.QMessageBox.No)
-        if isClear != QtWidgets.QMessageBox.Yes:
+        from component.dialog.bika_message_dialog import BikaMessageDialog
+        if not BikaMessageDialog.Confirm(self, Str.GetStr(Str.DeleteNas), Str.GetStr(Str.ConfirmDeleteNas).format(nasInfo.title)):
             return
 
         self.nasDict.pop(nasId)
-        self.db.DelNasDB(nasId)
+        self._pendingDelNasIds.add(nasId)
+        self.db.DelNasDBAsync(nasId)
         QtOwner().ShowMsg(Str.GetStr(Str.Ok))
 
         self.LoadNasInfo()
         pass
 
     def AddNasInfo(self, nasInfo):
-        self.db.AddNasDB(nasInfo)
+        self._pendingDelNasIds.discard(nasInfo.nasId)
+        self.db.AddNasDBAsync(nasInfo)
         self.nasDict[nasInfo.nasId] = nasInfo
         self.LoadNasInfo()
         return
@@ -338,8 +356,8 @@ class NasView(QtWidgets.QWidget, Ui_Nas, NasStatus):
         return
 
     def DelRecording(self):
-        isClear = QMessageBox.information(self, Str.GetStr(Str.DeleteRecord), Str.GetStr(Str.ConfirmDeleteRecord), QtWidgets.QMessageBox.Yes|QtWidgets.QMessageBox.No)
-        if isClear != QtWidgets.QMessageBox.Yes:
+        from component.dialog.bika_message_dialog import BikaMessageDialog
+        if not BikaMessageDialog.Confirm(self, Str.GetStr(Str.DeleteRecord), Str.GetStr(Str.ConfirmDeleteRecord)):
             return
         selected = self.tableWidget.selectedIndexes()
         selectRows = set()
@@ -373,8 +391,9 @@ class NasView(QtWidgets.QWidget, Ui_Nas, NasStatus):
         if task in self.downloadList:
             self.downloadList.remove(task)
         self.downloadDict.pop(key)
+        self._pendingDelUploadKeys.add(key)
         self.tableWidget.removeRow(task.tableRow)
-        self.db.DelUploadDB(task.nasId, task.bookId)
+        self.db.DelUploadDBAsync(task.nasId, task.bookId)
 
     def Close(self):
         self.timer.stop()

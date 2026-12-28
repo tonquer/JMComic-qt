@@ -1,7 +1,8 @@
-from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QRect, QRectF, Property, Signal
+from PySide6.QtCore import QRect, QRectF, Property, Signal
 from PySide6.QtGui import QPen, QColor, QBrush, Qt, QPainter, QFont
 from PySide6.QtWidgets import QWidget
 
+from component.scroll.vsync_pacer import VsyncEasingAnimation
 from config.setting import Setting
 from qt_owner import QtOwner
 from tools.str import Str
@@ -23,9 +24,12 @@ class SwitchButton(QWidget):
         self.setFixedSize(64, 26)
         self.state = state  # 按钮状态：True表示开，False表示关
         self._knobPos = 1.0 if state else 0.0
-        self._ani = QPropertyAnimation(self, b"knobPos", self)
+        self._ani = VsyncEasingAnimation(widget=self, parent=self)
         self._ani.setDuration(150)
-        self._ani.setEasingCurve(QEasingCurve.OutCubic)
+        self._ani.valueChanged.connect(self._setKnobPos)
+        self._labelFont = QFont('Microsoft YaHei UI')
+        self._labelFont.setPixelSize(11)
+        self._labelFont.setWeight(QFont.Weight.DemiBold)
 
     def _getKnobPos(self):
         return self._knobPos
@@ -39,6 +43,8 @@ class SwitchButton(QWidget):
     def mousePressEvent(self, event):
         """鼠标点击事件：用于切换按钮状态"""
         super(SwitchButton, self).mousePressEvent(event)
+        if event.button() != Qt.LeftButton:
+            return
 
         state = not self.state
         self.SetState(state, animate=True)
@@ -47,7 +53,7 @@ class SwitchButton(QWidget):
     def SetState(self, state, animate=False):
         self.state = bool(state)
         target = 1.0 if self.state else 0.0
-        if animate:
+        if animate and self.isVisible():
             self._ani.stop()
             self._ani.setStartValue(self._knobPos)
             self._ani.setEndValue(target)
@@ -56,6 +62,12 @@ class SwitchButton(QWidget):
             self._ani.stop()
             self._knobPos = target
             self.update()
+
+    def hideEvent(self, event):
+        if self._ani.isRunning():
+            self._ani.stop()
+            self._knobPos = 1.0 if self.state else 0.0
+        super(SwitchButton, self).hideEvent(event)
 
     def paintEvent(self, event):
         """绘制按钮"""
@@ -69,10 +81,7 @@ class SwitchButton(QWidget):
         isDark = Setting.ThemeIndex.autoValue == 1
         primary = QColor(QtOwner().GetThemeColorList(0))
 
-        font = QFont('Microsoft YaHei UI')
-        font.setPixelSize(11)
-        font.setWeight(QFont.Weight.DemiBold)
-        painter.setFont(font)
+        painter.setFont(self._labelFont)
 
         # 背景轨道
         if self.state:

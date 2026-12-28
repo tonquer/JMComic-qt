@@ -65,6 +65,7 @@ if TYPE_CHECKING:
     from component.widget.animation_stack_widget import AnimationStackWidget
 
 from PySide6.QtCore import QFile
+from PySide6.QtWidgets import QApplication
 
 from component.label.msg_label import MsgLabel
 from tools.singleton import Singleton
@@ -73,6 +74,11 @@ from tools.tool import ToolUtil
 
 
 class QtOwner(Singleton):
+    FMT_TYPE_ALL = 0
+    FMT_TYPE_DOWNLOAD = 1
+    FMT_TYPE_CONVERT = 2
+    FMT_TYPE_ANIMATION = 3
+
     def __init__(self):
         Singleton.__init__(self)
         self.language = 0
@@ -88,37 +94,122 @@ class QtOwner(Singleton):
         self.isMaxSize = 0
         self.echConfig = ""
         self.dohIpDict = {}
+        self.allFmtRule = {}
         self.downFmtRule = {}
         self.convertFmtRule = {}
+        self.aniFmtRule = {}
+        self._downFmtLoaded = False
+        self._convertFmtLoaded = False
+        self._aniFmtLoaded = False
 
         # 请求代次：登出时 +1，在途请求的回调随之作废（见 task_http.HandlerTask）
         self.requestGeneration = 0
 
         self.allSupportFmt = set()
 
-        self.globalNewIcon = None
-        self.globalStarIcon = None
-        self.globalShieldImage = None
-        self.globalPlaceholderImage = None
-        self.globalCommentLikeIcon = None
-        self.globalReplyIcon = None
-        self.globalCommentLikedImage = None
-        self.globalCommentLikeImage = None
+        self._iconsInitialized = False
+        self._globalNewIcon = None
+        self._globalStarIcon = None
+        self._globalShieldImage = None
+        self._globalPlaceholderImage = None
+        self._globalCommentLikeIcon = None
+        self._globalReplyIcon = None
+        self._globalCommentLikedImage = None
+        self._globalCommentLikeImage = None
+
+    def _EnsureIcons(self):
+        if not self._iconsInitialized:
+            self.InitIcons()
+
+    @property
+    def globalNewIcon(self):
+        self._EnsureIcons()
+        return self._globalNewIcon
+
+    @globalNewIcon.setter
+    def globalNewIcon(self, val):
+        self._globalNewIcon = val
+
+    @property
+    def globalStarIcon(self):
+        self._EnsureIcons()
+        return self._globalStarIcon
+
+    @globalStarIcon.setter
+    def globalStarIcon(self, val):
+        self._globalStarIcon = val
+
+    @property
+    def globalShieldImage(self):
+        self._EnsureIcons()
+        return self._globalShieldImage
+
+    @globalShieldImage.setter
+    def globalShieldImage(self, val):
+        self._globalShieldImage = val
+
+    @property
+    def globalPlaceholderImage(self):
+        self._EnsureIcons()
+        return self._globalPlaceholderImage
+
+    @globalPlaceholderImage.setter
+    def globalPlaceholderImage(self, val):
+        self._globalPlaceholderImage = val
+
+    @property
+    def globalCommentLikeIcon(self):
+        self._EnsureIcons()
+        return self._globalCommentLikeIcon
+
+    @globalCommentLikeIcon.setter
+    def globalCommentLikeIcon(self, val):
+        self._globalCommentLikeIcon = val
+
+    @property
+    def globalReplyIcon(self):
+        self._EnsureIcons()
+        return self._globalReplyIcon
+
+    @globalReplyIcon.setter
+    def globalReplyIcon(self, val):
+        self._globalReplyIcon = val
+
+    @property
+    def globalCommentLikedImage(self):
+        self._EnsureIcons()
+        return self._globalCommentLikedImage
+
+    @globalCommentLikedImage.setter
+    def globalCommentLikedImage(self, val):
+        self._globalCommentLikedImage = val
+
+    @property
+    def globalCommentLikeImage(self):
+        self._EnsureIcons()
+        return self._globalCommentLikeImage
+
+    @globalCommentLikeImage.setter
+    def globalCommentLikeImage(self, val):
+        self._globalCommentLikeImage = val
 
     def InitIcons(self):
         from PySide6.QtGui import QIcon, QImage
-        self.globalStarIcon = QIcon(":/png/icon/icon_bookmark_on.png")
-        self.globalNewIcon = QIcon(":/png/icon/new.svg")
-        self.globalShieldImage = QImage(":/png/icon/shiled.svg")
-        self.globalShieldImage.setDevicePixelRatio(self.app.devicePixelRatio())
-        self.globalPlaceholderImage = QImage(":/png/icon/placeholder_avatar.png")
-        self.globalPlaceholderImage.setDevicePixelRatio(self.app.devicePixelRatio())
-        self.globalCommentLikeIcon = QIcon(":/png/icon/icon_comment_like.png")
-        self.globalReplyIcon = QIcon(":/png/icon/icon_comment_reply")
-        self.globalCommentLikedImage = QImage(":/png/icon/icon_comment_liked.png")
-        self.globalCommentLikedImage.setDevicePixelRatio(self.app.devicePixelRatio())
-        self.globalCommentLikeImage = QImage(":/png/icon/icon_comment_like.png")
-        self.globalCommentLikeImage.setDevicePixelRatio(self.app.devicePixelRatio())
+        app = self.app or QApplication.instance()
+        dpr = app.devicePixelRatio() if app else 1.0
+        self._globalStarIcon = QIcon(":/png/icon/icon_bookmark_on.png")
+        self._globalNewIcon = QIcon(":/png/icon/new.svg")
+        self._globalShieldImage = QImage(":/png/icon/shiled.svg")
+        self._globalShieldImage.setDevicePixelRatio(dpr)
+        self._globalPlaceholderImage = QImage(":/png/icon/placeholder_avatar.png")
+        self._globalPlaceholderImage.setDevicePixelRatio(dpr)
+        self._globalCommentLikeIcon = QIcon(":/png/icon/icon_comment_like.png")
+        self._globalReplyIcon = QIcon(":/png/icon/icon_comment_reply.png")
+        self._globalCommentLikedImage = QImage(":/png/icon/icon_comment_liked.png")
+        self._globalCommentLikedImage.setDevicePixelRatio(dpr)
+        self._globalCommentLikeImage = QImage(":/png/icon/icon_comment_like.png")
+        self._globalCommentLikeImage.setDevicePixelRatio(dpr)
+        self._iconsInitialized = True
         return
 
     def NewRequestGeneration(self):
@@ -130,59 +221,125 @@ class QtOwner(Singleton):
         self.requestGeneration += 1
         return
 
-    def UpdateDownFmtRule(self):
-        from config.setting import Setting
-        self.downFmtRule = {}
-        if not Setting.DownloadConvertFmt.value:
-            self.downFmtRule = {}
-            return
-        for v in Setting.DownloadConvertFmt.value.split(":"):
+    @staticmethod
+    def _NormalizeRuleFmt(fmt, allowWildcard=False):
+        s = str(fmt or "").strip().lower()
+        if not s:
+            return ""
+        if allowWildcard and s == "*":
+            return "*"
+        try:
+            from tools.image_codec import NormalizeFormat
+            return NormalizeFormat(s) or s
+        except Exception:
+            return "jpg" if s == "jpeg" else s
+
+    @classmethod
+    def ParseConvertFmtRules(cls, raw):
+        allRule = {}
+        downRule = {}
+        convertRule = {}
+        aniRule = {}
+        if not raw:
+            return allRule, downRule, convertRule, aniRule
+        for v in str(raw).split(":"):
             v2 = v.split(",")
             if len(v2) < 3:
                 continue
-            indexType = int(v2[0])  # 0=all , 1=down, 2=convert
-            if indexType == 2:
+            try:
+                indexType = int(v2[0].strip())
+            except ValueError:
                 continue
-            format1 = v2[1]
-            toFormat = v2[2]
-            self.downFmtRule[format1] = toFormat
+            srcFmt = cls._NormalizeRuleFmt(v2[1], allowWildcard=True)
+            dstFmt = cls._NormalizeRuleFmt(v2[2], allowWildcard=False)
+            if not srcFmt or not dstFmt or srcFmt == dstFmt:
+                continue
+            if indexType == cls.FMT_TYPE_ALL:
+                allRule[srcFmt] = dstFmt
+            elif indexType == cls.FMT_TYPE_DOWNLOAD:
+                downRule[srcFmt] = dstFmt
+            elif indexType == cls.FMT_TYPE_CONVERT:
+                convertRule[srcFmt] = dstFmt
+            elif indexType == cls.FMT_TYPE_ANIMATION:
+                aniRule[srcFmt] = dstFmt
+        return allRule, downRule, convertRule, aniRule
 
-    def GetDownFmtRule(self, oldFmt):
-        if not self.downFmtRule:
-            self.UpdateDownFmtRule()
+    def _ReloadAllFmtRules(self):
+        from config.setting import Setting
+        allRule, downRule, convertRule, aniRule = self.ParseConvertFmtRules(Setting.DownloadConvertFmt.value)
+        self.allFmtRule = allRule
+        self.downFmtRule = downRule
+        self.convertFmtRule = convertRule
+        self.aniFmtRule = aniRule
+        self._downFmtLoaded = True
+        self._convertFmtLoaded = True
+        self._aniFmtLoaded = True
 
-        if oldFmt in self.downFmtRule:
-            return self.downFmtRule.get(oldFmt)
-        if "*" in self.downFmtRule:
-            return self.downFmtRule.get("*")
-        return oldFmt
+    def UpdateAllFmtRules(self):
+        self._ReloadAllFmtRules()
+
+    def UpdateDownFmtRule(self):
+        self._ReloadAllFmtRules()
 
     def UpdateConvertFmtRule(self):
-        from config.setting import Setting
-        self.convertFmtRule = {}
-        if not Setting.DownloadConvertFmt.value:
-            self.convertFmtRule = {}
-            return
-        for v in Setting.DownloadConvertFmt.value.split(":"):
-            v2 = v.split(",")
-            if len(v2) < 3:
-                continue
-            indexType = int(v2[0])  # 0=all , 1=down, 2=convert
-            if indexType == 1:
-                continue
-            format1 = v2[1]
-            toFormat = v2[2]
-            self.convertFmtRule[format1] = toFormat
+        self._ReloadAllFmtRules()
 
-    def GetConvertFmtRule(self, oldFmt):
-        from config.setting import Setting
-        if not self.convertFmtRule:
+    def UpdateAniFmtRule(self):
+        self._ReloadAllFmtRules()
+
+    @staticmethod
+    def _ResolveStaticFmtRule(fmt, stageRule, allRule):
+        if fmt in stageRule:
+            return stageRule[fmt]
+        if fmt in allRule:
+            return allRule[fmt]
+        if "*" in stageRule:
+            return stageRule["*"]
+        if "*" in allRule:
+            return allRule["*"]
+        return fmt
+
+    def _ResolveAniFmtRule(self, fmt, stageRule=None, allRule=None):
+        if fmt in self.aniFmtRule:
+            return self.aniFmtRule[fmt]
+        if "*" in self.aniFmtRule:
+            return self.aniFmtRule["*"]
+        if not self.aniFmtRule:
+            aniTargets = getattr(ToolUtil, "GetConvertAnimaFormats", lambda: ("webp", "gif"))()
+            for ruleMap in (stageRule, allRule):
+                if ruleMap and fmt in ruleMap:
+                    candidate = ruleMap[fmt]
+                    if candidate in aniTargets:
+                        return candidate
+        return fmt
+
+    def GetAniFmtRule(self, oldFmt):
+        fmt = self._NormalizeRuleFmt(oldFmt, allowWildcard=False)
+        if not fmt:
+            return oldFmt
+        if not self._aniFmtLoaded:
+            self.UpdateAniFmtRule()
+        return self._ResolveAniFmtRule(fmt)
+
+    def GetDownFmtRule(self, oldFmt, isAni=False):
+        fmt = self._NormalizeRuleFmt(oldFmt, allowWildcard=False)
+        if not fmt:
+            return oldFmt
+        if not self._downFmtLoaded:
+            self.UpdateDownFmtRule()
+        if isAni:
+            return self._ResolveAniFmtRule(fmt, self.downFmtRule, self.allFmtRule)
+        return self._ResolveStaticFmtRule(fmt, self.downFmtRule, self.allFmtRule)
+
+    def GetConvertFmtRule(self, oldFmt, isAni=False):
+        fmt = self._NormalizeRuleFmt(oldFmt, allowWildcard=False)
+        if not fmt:
+            return oldFmt
+        if not self._convertFmtLoaded:
             self.UpdateConvertFmtRule()
-        if oldFmt in self.convertFmtRule:
-            return self.convertFmtRule.get(oldFmt)
-        if "*" in self.convertFmtRule:
-            return self.convertFmtRule.get("*")
-        return oldFmt
+        if isAni:
+            return self._ResolveAniFmtRule(fmt, self.convertFmtRule, self.allFmtRule)
+        return self._ResolveStaticFmtRule(fmt, self.convertFmtRule, self.allFmtRule)
 
     @property
     def cookie(self):
@@ -265,13 +422,11 @@ class QtOwner(Singleton):
 
     @property
     def owner(self):
-        from view.main.main_view import MainView
-        assert isinstance(self._owner(), MainView)
-        return self._owner()
+        return self._owner() if self._owner else None
 
     @property
     def app(self):
-        return self._app()
+        return self._app() if self._app else None
 
     @property
     def loginNewView(self) -> LoginNewView:
@@ -279,7 +434,7 @@ class QtOwner(Singleton):
 
     @property
     def localServer(self) -> QLocalServer:
-        return self._localServer()
+        return self._localServer() if self._localServer else None
 
     @property
     def localFavoriteView(self) -> LocalFavoriteView:
@@ -400,6 +555,27 @@ class QtOwner(Singleton):
         loginView = SettingSrSelectView(QtOwner().owner, curModelName)
         loginView.show()
         loginView.Close.connect(callBack)
+
+    def OpenSrSelectModelMulti(self, curModelNames, callBack):
+        from view.setting.setting_sr_select_view import SettingSrSelectView
+        cur_list = list(curModelNames) if isinstance(curModelNames, (list, tuple)) else ([curModelNames] if curModelNames else [])
+        view = SettingSrSelectView(
+            QtOwner().owner,
+            curModelName=cur_list[0] if cur_list else "",
+            multiSelect=True,
+            selectedModels=cur_list,
+        )
+        view.show()
+        view.CloseMulti.connect(callBack)
+        return
+
+    def OpenSrRuleEditor(self, scene="look", callBack=None):
+        from view.setting.setting_sr_rule_view import SettingSrRuleView
+        view = SettingSrRuleView(QtOwner().owner, scene=scene)
+        if callBack is not None:
+            view.RulesSaved.connect(callBack)
+        view.show()
+        return view
         return
 
     def OpenFavoriteFold(self, bookId="", fid="", moveBack=None, foldChangeBack=None):
@@ -592,6 +768,23 @@ class QtOwner(Singleton):
         if isDark:
             return ["#F45B93", "rgba(244, 91, 147, 0.14)", "#F777A6"][index]
         return ["#EC4899", "#FDF2F8", "#DB2777"][index]
+
+    def GetSemanticColor(self, role: str) -> str:
+        from config.setting import Setting
+        isDark = Setting.ThemeIndex.autoValue == 1
+        if role == "primary":
+            return self.GetThemeColorList(0)
+        if role == "accent":
+            return self.GetThemeColorList(2)
+        if role == "danger":
+            return "#EF4444" if isDark else "#DC2626"
+        if role == "warning":
+            return "#F59E0B" if isDark else "#D97706"
+        if role == "success":
+            return "#10B981" if isDark else "#059669"
+        if role == "muted":
+            return "#94A3B8" if isDark else "#64748B"
+        return "#E8ECF2" if isDark else "#1E293B"
 
     @staticmethod
     def SetFont():

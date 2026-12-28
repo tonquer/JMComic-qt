@@ -2,10 +2,12 @@ import re
 import time
 from datetime import datetime
 
-from PySide6.QtCore import Property, QPropertyAnimation, QRect, QEasingCurve, QFile, QEvent, QSize, QTimer
+from PySide6.QtCore import Property, QRect, QFile, QEvent, QSize, QTimer
 from PySide6.QtGui import QPixmap, Qt, QIcon, QGuiApplication
-from PySide6.QtWidgets import QWidget, QScroller, QScrollerProperties, QCalendarWidget, QToolButton, QSizePolicy
+from PySide6.QtWidgets import QWidget, QCalendarWidget, QToolButton, QSizePolicy
 from PySide6.QtCore import QCoreApplication
+
+from component.scroll.vsync_pacer import VsyncEasingAnimation
 
 from config import config
 from config.global_config import GlobalConfig
@@ -49,9 +51,9 @@ class NavigationWidget(QWidget, Ui_Navigation, QtTaskBase):
         self.timer.timeout.connect(self.HourTimeOut)
         self.timer.start()
 
-        self.__ani = QPropertyAnimation(self, b"navWidth", self)
-        self.__ani.setEasingCurve(QEasingCurve.OutCubic)
+        self.__ani = VsyncEasingAnimation(widget=self, parent=self)
         self.__ani.setDuration(160)
+        self.__ani.valueChanged.connect(self._setNavWidth)
         self.__ani.finished.connect(self._OnWidthAniFinished)
         self.__connect = None
         self.pictureData = ""
@@ -79,13 +81,6 @@ class NavigationWidget(QWidget, Ui_Navigation, QtTaskBase):
         self.resetDailySign = 3
         self.proxyImgName.clicked.connect(self.OpenProxy)
         self.proxyName.clicked.connect(self.OpenProxy)
-        if Setting.IsGrabGesture.value:
-            QScroller.grabGesture(self.scrollArea, QScroller.ScrollerGestureType.LeftMouseButtonGesture)
-            propertiesOne = QScroller.scroller(self).scrollerProperties()
-            propertiesOne.setScrollMetric(QScrollerProperties.ScrollMetric.MousePressEventDelay, 0)
-            propertiesOne.setScrollMetric(QScrollerProperties.ScrollMetric.VerticalOvershootPolicy, QScrollerProperties.OvershootPolicy.OvershootAlwaysOff)
-            propertiesOne.setScrollMetric(QScrollerProperties.ScrollMetric.HorizontalOvershootPolicy, QScrollerProperties.OvershootPolicy.OvershootAlwaysOff)
-            QScroller.scroller(self.scrollArea).setScrollerProperties(propertiesOne)
         self.hideButton.clicked.connect(self.OpenForbidWords)
         self.tmpSignView = None
         TaskBase.taskObj.statuImgBack.connect(self.StatusImgBack)
@@ -169,7 +164,9 @@ class NavigationWidget(QWidget, Ui_Navigation, QtTaskBase):
         return self.width()
 
     def _setNavWidth(self, w):
-        w = int(w)
+        w = int(round(w))
+        if self.minimumWidth() == w and self.maximumWidth() == w:
+            return
         self.setMinimumWidth(w)
         self.setMaximumWidth(w)
 
@@ -632,5 +629,6 @@ class NavigationWidget(QWidget, Ui_Navigation, QtTaskBase):
         return
 
     def Stop(self):
+        self.__ani.stop()
         self.timer.stop()
         self.refresh_timer.stop()

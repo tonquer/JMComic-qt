@@ -54,6 +54,17 @@ class DownloadView(QtWidgets.QWidget, Ui_Download, DownloadStatus):
         self.failTimer.setInterval(60*1000)
         self.failTimer.timeout.connect(self.CheckFailReDownload)
 
+        self._dbFlushTimer = QTimer(self.tableWidget)
+        self._dbFlushTimer.setSingleShot(True)
+        self._dbFlushTimer.setInterval(500)
+        self._dbFlushTimer.timeout.connect(self.FlushDirtyTasksToDB)
+
+        self._searchTimer = QTimer(self.tableWidget)
+        self._searchTimer.setSingleShot(True)
+        self._searchTimer.setInterval(150)
+        self._searchTimer.timeout.connect(self._FlushSearchText)
+        self._pendingDelIds = set()
+
         # self.settings = QSettings('download.ini', QSettings.IniFormat)
         # self.InitSetting()
 
@@ -64,21 +75,9 @@ class DownloadView(QtWidgets.QWidget, Ui_Download, DownloadStatus):
         self.tableWidget.horizontalHeader().sectionClicked.connect(self.Sort)
         self.order = {}
         self.radioButton.setChecked(Setting.DownloadAuto.value)
-        datas = self.db.LoadDownload(self)
         self.redownloadRadio.clicked.connect(self.SwitchReDownload)
         self.skipPic.clicked.connect(self.SwitchSkipPic)
         # self.webp2Png.clicked.connect(self.SwitchWebp2png)
-        for task in datas.values():
-            self.downloadDict[task.bookId] = task
-            if not task.epsIds:
-                Log.Warn("not fond task, epsIds, bookId:{}, title:{}".format(task.bookId, task.title))
-                continue
-
-            rowCont = self.tableWidget.rowCount()
-            task.tableRow = rowCont
-            self.tableWidget.insertRow(rowCont)
-            self.RepairData(task)
-            self.UpdateTableItem(task)
         header = self.tableWidget.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.Interactive)
         header.setStretchLastSection(True)
@@ -94,9 +93,38 @@ class DownloadView(QtWidgets.QWidget, Ui_Download, DownloadStatus):
         self.tableWidget.setColumnWidth(9, 78)
         self.someDownButton.clicked.connect(QtOwner().OpenSomeDownload)
         self.comboBox.currentIndexChanged.connect(self.CheckHideItem)
-        self.lineEdit.textChanged.connect(self.SearchTextChange)
+        self.lineEdit.textChanged.connect(self._OnSearchTextEdited)
         self.searchText = ""
         self.formatButton.clicked.connect(self.OpenFormatWidget)
+        self.db.LoadDownloadAsync(self, self._OnDownloadsLoaded)
+
+    def _OnDownloadsLoaded(self, datas):
+        if not datas:
+            return
+        self.tableWidget.setUpdatesEnabled(False)
+        try:
+            for task in datas.values():
+                if task.bookId in self._pendingDelIds or task.bookId in self.downloadDict:
+                    continue
+                self.downloadDict[task.bookId] = task
+                if not task.epsIds:
+                    Log.Warn("not fond task, epsIds, bookId:{}, title:{}".format(task.bookId, task.title))
+                    continue
+                rowCont = self.tableWidget.rowCount()
+                task.tableRow = rowCont
+                self.tableWidget.insertRow(rowCont)
+                self.RepairData(task)
+                self.UpdateTableItem(task)
+        finally:
+            self.tableWidget.setUpdatesEnabled(True)
+        if self.searchText or self.comboBox.currentIndex() != 0:
+            self.CheckHideItem()
+
+    def _OnSearchTextEdited(self, _text):
+        self._searchTimer.start()
+
+    def _FlushSearchText(self):
+        self.SearchTextChange(self.lineEdit.text())
 
     def OpenFormatWidget(self):
         widget = DownloadFormatWidget(QtOwner().owner)
@@ -134,6 +162,7 @@ class DownloadView(QtWidgets.QWidget, Ui_Download, DownloadStatus):
     def Close(self):
         self.timer.stop()
         self.failTimer.stop()
+        self.FlushDirtyTasksToDB()
 
     def Init(self):
         self.timer.start()
@@ -228,8 +257,16 @@ class DownloadView(QtWidgets.QWidget, Ui_Download, DownloadStatus):
                 else:
                     self.SetNewCovertStatus(task, task.Pause)
 
+        bookInfo = BookMgr().GetBook(bookId)
+        if bookInfo is not None:
+            if getattr(bookInfo, "categories", None):
+                task.categories = list(bookInfo.categories)
+            if getattr(bookInfo, "tags", None):
+                task.tags = list(bookInfo.tags)
+
+        self._pendingDelIds.discard(task.bookId)
         self.UpdateTableItem(task)
-        self.db.AddDownloadDB(task)
+        self.db.AddDownloadDBAsync(task)
         return True
 
     def UpdateTableItem(self, info):
@@ -276,9 +313,11 @@ class DownloadView(QtWidgets.QWidget, Ui_Download, DownloadStatus):
         if task in self.convertingList:
             self.convertingList.remove(task)
         self.downloadDict.pop(bookId)
+        self._dirtyTasks.discard(task)
+        self._pendingDelIds.add(bookId)
         if task.tableRow >= 0:
             self.tableWidget.removeRow(task.tableRow)
-        self.db.DelDownloadDB(bookId)
+        self.db.DelDownloadDBAsync(bookId)
 
     def UpdateTableRow(self):
         count = self.tableWidget.rowCount()
@@ -522,8 +561,8 @@ class DownloadView(QtWidgets.QWidget, Ui_Download, DownloadStatus):
             selectRows.add(index.row())
         if not selectRows:
             return
-        isRun = QMessageBox.information(self, Str.GetStr(Str.Delete), Str.GetStr(Str.ConfirmDeleteRecord), QtWidgets.QMessageBox.Yes|QtWidgets.QMessageBox.No)
-        if isRun != QtWidgets.QMessageBox.Yes:
+        from component.dialog.bika_message_dialog import BikaMessageDialog
+        if not BikaMessageDialog.Confirm(self, Str.GetStr(Str.Delete), Str.GetStr(Str.ConfirmDeleteRecord)):
             return
 
         for row in sorted(selectRows, reverse=True):
@@ -552,8 +591,8 @@ class DownloadView(QtWidgets.QWidget, Ui_Download, DownloadStatus):
         return
 
     def DelRecordingAndFile(self):
-        isClear = QMessageBox.information(self, Str.GetStr(Str.DeleteRecord), Str.GetStr(Str.ConfirmDeleteRecordAndFile), QtWidgets.QMessageBox.Yes|QtWidgets.QMessageBox.No)
-        if isClear != QtWidgets.QMessageBox.Yes:
+        from component.dialog.bika_message_dialog import BikaMessageDialog
+        if not BikaMessageDialog.Confirm(self, Str.GetStr(Str.DeleteRecord), Str.GetStr(Str.ConfirmDeleteRecordAndFile)):
             return
         selected = self.tableWidget.selectedIndexes()
         selectRows = set()

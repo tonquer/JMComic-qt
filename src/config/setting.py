@@ -70,6 +70,8 @@ class SettingValue:
                     return float(v)
                 elif isinstance(defV, list) and isinstance(v, str):
                     return [v] if v else defV
+                elif isinstance(defV, str) and isinstance(v, list):
+                    return ",".join(str(x) for x in v)
                 else:
                     return v
             return defV
@@ -122,6 +124,7 @@ class Setting:
 
     IsNotShowCloseTip = SettingValue("GeneraSetting", 0, False)
     ShowCloseType = SettingValue("GeneraSetting", 0, False)
+    DialogButtonStyle = SettingValue("GeneraSetting", 0, False, ["Auto", "win", "mac"])
 
     MultiNum = SettingValue("GeneraSetting", 5, True)
 
@@ -144,6 +147,7 @@ class Setting:
 
     EnableEch = SettingValue("ProxySetting", 1, False)
     EnableDoh = SettingValue("ProxySetting", 1, False)
+    DohPreferIpv6 = SettingValue("ProxySetting", 0, False)
     IsOpenHTTP3 = SettingValue("ProxySetting", 0, False)
 
     ApiVersion = SettingValue("ProxySetting", 0, False)
@@ -170,15 +174,16 @@ class Setting:
     IsOpenDiskCache = SettingValue("DownloadSetting", 0, False)
     DiskCacheSize = SettingValue("DownloadSetting", 10240, False)
     DiskCacheDay = SettingValue("DownloadSetting", 30, False)
-    DownloadConvertFmt = SettingValue("DownloadSetting", "", False)
+    DownloadConvertFmt = SettingValue("DownloadSetting", "3,gif,webp", False)
 
-    # Waifu2x设置
+    # 超分设置
+    Waifu2xModelPath = SettingValue("Waifu2xSetting", "", False)
     SelectEncodeGpu = SettingValue("Waifu2xSetting", "", True)
     Waifu2xCpuCore = SettingValue("Waifu2xSetting", 0, True)
     Waifu2xTileSize = SettingValue("Waifu2xSetting", 0, False, [0, 200, 100, 32])
     ProcThreadNum = SettingValue("Waifu2xSetting", 0, False, [0, 1, 2, 3, 4, 5, 6, 7, 8])
 
-    # 封面 Waifu2x
+    # 封面超分
     CoverIsOpenWaifu = SettingValue("Waifu2xSetting", 0, False)
     CoverMaxNum = SettingValue("Waifu2xSetting", 400, False)
     CoverLookModelName = SettingValue("Waifu2xSetting", "MODEL_WAIFU2X_ANIME_UP2X_DENOISE3X", False)
@@ -192,12 +197,18 @@ class Setting:
     # LookModel = SettingValue("Waifu2xSetting", 0, False)
     # LookNoise = SettingValue("Waifu2xSetting", 3, False)
     LookScale = SettingValue("Waifu2xSetting", 2.0, False)
+    LookUseSrRules = SettingValue("Waifu2xSetting", 1, False)
+    LookSrRules = SettingValue("Waifu2xSetting", "", False)
 
     DownloadAuto = SettingValue("Waifu2xSetting", 0, False)
     DownloadModelName = SettingValue("Waifu2xSetting", "MODEL_WAIFU2X_CUNET_UP2X_DENOISE3X", False)
     # DownloadModel = SettingValue("Waifu2xSetting", 1, False)
     # DownloadNoise = SettingValue("Waifu2xSetting", 3, False)
     DownloadScale = SettingValue("Waifu2xSetting", 2.0, False)
+    DownloadUseSrRules = SettingValue("Waifu2xSetting", 1, False)
+    DownloadSrRules = SettingValue("Waifu2xSetting", "", False)
+    AuthorUpdateMaxFavPages = SettingValue("Other", 20, False)
+    AuthorUpdateMaxAuthors = SettingValue("Other", 50, False)
 
     # 看图设置
     LookReadMode = SettingValue("ReadSetting", 1, False)

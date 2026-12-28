@@ -55,9 +55,10 @@ class BatchSrToolView(QtWidgets.QWidget, Ui_BatchSrTool, QtTaskBase):
         self.allItem = {}
 
         self.convertingIndex = set()
-        self.db  = BatchSrToolDb()
+        self.db = BatchSrToolDb()
         self.allItem = {}
         self.indexToRow = {}
+        self._loadSeq = 0
         self.timer = QTimer(self.tableWidget)
         self.timer.setInterval(2000)
         self.timer.timeout.connect(self.TimeOutHandler)
@@ -174,19 +175,34 @@ class BatchSrToolView(QtWidgets.QWidget, Ui_BatchSrTool, QtTaskBase):
             self.curState = self.NotSelect
         if self.curState == self.StartConvert:
             self.curState = self.PauseConvert
-        allData = self.db.LoadBatchSrItem()
-        self.allItem = allData
-        for item in sorted(self.allItem.values(), key=lambda a: a.index):
-            if item.status == item.Converting:
-                item.status = 0
-            rowCont = self.tableWidget.rowCount()
-            self.tableWidget.insertRow(rowCont)
-            self.indexToRow[item.index] = rowCont
-            self.UpdateTableItem(item)
+        self._loadSeq += 1
+        seq = self._loadSeq
         self.UpdateConvertLabel()
         self.UpdateEnable()
         self.UpdateProcessLabel()
+        self.db.LoadBatchSrItemAsync(lambda allData, s=seq: self._OnItemsLoaded(allData, s))
         return
+
+    def _OnItemsLoaded(self, allData, seq):
+        if seq != self._loadSeq:
+            return
+        self.allItem = allData or {}
+        self.indexToRow.clear()
+        self.tableWidget.setUpdatesEnabled(False)
+        try:
+            self.tableWidget.setRowCount(0)
+            for item in sorted(self.allItem.values(), key=lambda a: a.index):
+                if item.status == item.Converting:
+                    item.status = 0
+                rowCont = self.tableWidget.rowCount()
+                self.tableWidget.insertRow(rowCont)
+                self.indexToRow[item.index] = rowCont
+                self.UpdateTableItem(item)
+        finally:
+            self.tableWidget.setUpdatesEnabled(True)
+        self.UpdateConvertLabel()
+        self.UpdateEnable()
+        self.UpdateProcessLabel()
 
     def SaveSetting(self):
         Setting.BatchSrState.SetValue(self.curState)
@@ -299,8 +315,9 @@ class BatchSrToolView(QtWidgets.QWidget, Ui_BatchSrTool, QtTaskBase):
         if dirName == exportName:
             QtOwner().ShowError(Str.GetStr(Str.SrNotExportDIr))
             return
+        self._loadSeq += 1
         self.allItem.clear()
-        self.db.ClearBatchSrItem()
+        self.db.ClearBatchSrItemAsync()
         self.indexToRow.clear()
 
         self.inputDirPath = dirName
@@ -314,28 +331,32 @@ class BatchSrToolView(QtWidgets.QWidget, Ui_BatchSrTool, QtTaskBase):
 
     def StartImportDirBack(self, st, fileNames, _):
         if st == Str.Waiting:
-            for path, name in fileNames:
-                item = BatchSrItem()
-                if not self.indexToRow:
-                    index = 1
-                else:
-                    index = max(self.indexToRow.keys())+1
-                item.index = index
-                item.path = path
-                item.fileName = name
-                data = name.split(".")
-                if len(data) < 2:
-                    mat = ""
-                else:
-                    mat = data[-1]
-                item.fmt = mat
-                rowCont = self.tableWidget.rowCount()
-                self.tableWidget.insertRow(rowCont)
-                self.indexToRow[item.index] = rowCont
-                self.allItem[item.index] = item
-                self.db.AddBatchSrItem(item)
-                self.UpdateTableItem(item)
-
+            newItems = []
+            nextIndex = max(self.indexToRow.keys(), default=0)
+            self.tableWidget.setUpdatesEnabled(False)
+            try:
+                for path, name in fileNames:
+                    item = BatchSrItem()
+                    nextIndex += 1
+                    item.index = nextIndex
+                    item.path = path
+                    item.fileName = name
+                    data = name.split(".")
+                    if len(data) < 2:
+                        mat = ""
+                    else:
+                        mat = data[-1]
+                    item.fmt = mat
+                    rowCont = self.tableWidget.rowCount()
+                    self.tableWidget.insertRow(rowCont)
+                    self.indexToRow[item.index] = rowCont
+                    self.allItem[item.index] = item
+                    newItems.append(item)
+                    self.UpdateTableItem(item)
+            finally:
+                self.tableWidget.setUpdatesEnabled(True)
+            if newItems:
+                self.db.AddBatchSrItemsBatchAsync(newItems)
             return
         elif st == Str.Ok:
             self.SwitchState(self.AlreadyImport)
@@ -370,11 +391,12 @@ class BatchSrToolView(QtWidgets.QWidget, Ui_BatchSrTool, QtTaskBase):
         self.timer.stop()
         self.ClearTask()
         self.convertingIndex.clear()
+        self._loadSeq += 1
         self.allItem.clear()
         self.indexToRow.clear()
         for i in range(self.tableWidget.rowCount(), 0, -1):
             self.tableWidget.removeRow(i-1)
-        self.db.ClearBatchSrItem()
+        self.db.ClearBatchSrItemAsync()
         self.UpdateConvertLabel()
         self.UpdateProcessLabel()
         return
@@ -453,10 +475,10 @@ class BatchSrToolView(QtWidgets.QWidget, Ui_BatchSrTool, QtTaskBase):
         model['format'] = Setting.BatchSrFmt.value
         self.AddConvertTaskByPathSetModel(loadPath, savePath, self.StartItemConvertBack, task.index, model=model, cleanFlag=self.cleanFlag)
         self.UpdateTableItem(task)
-        self.db.AddBatchSrItem(task)
+        self.db.AddBatchSrItemAsync(task)
         return
 
-    def StartItemConvertBack(self, data, st, index, tick):
+    def StartItemConvertBack(self, data, st, index, tick, modelIndex=0):
         if index not in self.allItem:
             return
         task = self.allItem.get(index)
@@ -468,13 +490,13 @@ class BatchSrToolView(QtWidgets.QWidget, Ui_BatchSrTool, QtTaskBase):
             task.tick = tick
             task.status = task.ConvertSuccess
 
-            self.db.AddBatchSrItem(task)
+            self.db.AddBatchSrItemAsync(task)
 
             self.TimeOutHandler()
         else:
             task.status = task.Error
             task.msg = Str.GetStr(st)
-            self.db.AddBatchSrItem(task)
+            self.db.AddBatchSrItemAsync(task)
         self.UpdateTableItem(task)
         self.UpdateProcessLabel()
         return

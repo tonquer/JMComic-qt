@@ -78,7 +78,7 @@ class NasStatus(QtTaskBase):
         assert isinstance(task, NasUploadItem)
         if task.dirty:
             task.dirty = False
-            self.db.AddUploadDB(task)
+            self.db.AddUploadDBAsync(task)
 
     def TimeOutHandler(self):
         downloadNum = 5
