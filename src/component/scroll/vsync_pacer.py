@@ -7,6 +7,22 @@ import weakref
 from PySide6.QtCore import QElapsedTimer, QObject, QTimer, Qt, Signal
 from PySide6.QtWidgets import QApplication
 
+try:
+    from shiboken6 import isValid as _isQtObjectValid
+except Exception:
+    _isQtObjectValid = None
+
+
+def _IsSubscriberAlive(sub) -> bool:
+    if sub is None:
+        return False
+    if isinstance(sub, QObject) and _isQtObjectValid is not None:
+        try:
+            return bool(_isQtObjectValid(sub))
+        except Exception:
+            return False
+    return True
+
 
 def GetWidgetRefreshRate(widget=None) -> float:
     """Return the monitor refresh rate (clamped to [60, 480] Hz) for widget or primary screen."""
@@ -60,14 +76,22 @@ class DwmVsyncPacer(QObject):
         self._stop = False
         self._pending = False
         self._pendingTickNs = 0
+        self._coalescedTicks = 0
+        self._lastCoalescedTicks = 0
+        self._totalCoalescedTicks = 0
+        self._fallbackReason = ""
         self._thread = None
         self._dwm = None
         self._available = False
 
-        if sys.platform == "win32":
+        if sys.platform != "win32":
+            self._fallbackReason = "non-windows"
+        else:
             app = QApplication.instance()
             plat = app.platformName().lower() if app is not None else ""
-            if plat != "offscreen":
+            if plat == "offscreen":
+                self._fallbackReason = "offscreen"
+            else:
                 try:
                     dwm = ctypes.windll.dwmapi
                     _ = dwm.DwmFlush
@@ -77,6 +101,7 @@ class DwmVsyncPacer(QObject):
                         app.aboutToQuit.connect(self.Shutdown)
                 except Exception:
                     self._available = False
+                    self._fallbackReason = "dwm-unavailable"
 
         self.vsyncTick.connect(self._DispatchTick, Qt.ConnectionType.QueuedConnection)
         self.dwmFailed.connect(self._OnDwmFailed, Qt.ConnectionType.QueuedConnection)
@@ -137,19 +162,29 @@ class DwmVsyncPacer(QObject):
                 break
             if hr != 0:
                 self._available = False
+                self._fallbackReason = f"dwm-flush-failed:{hr}"
                 self._activeEvent.clear()
                 self.dwmFailed.emit()
                 break
             tickNs = time.perf_counter_ns()
+            emit = False
             with self._lock:
-                if not self._subscribers or self._pending:
+                if not self._subscribers:
                     continue
-                self._pending = True
                 self._pendingTickNs = tickNs
+                if self._pending:
+                    self._coalescedTicks += 1
+                    self._totalCoalescedTicks += 1
+                else:
+                    self._pending = True
+                    emit = True
+            if not emit:
+                continue
             try:
                 self.vsyncTick.emit()
             except Exception:
                 self._available = False
+                self._fallbackReason = "emit-failed"
                 self._activeEvent.clear()
                 self.dwmFailed.emit()
                 break
@@ -159,17 +194,26 @@ class DwmVsyncPacer(QObject):
             self._pending = False
             nowNs = self._pendingTickNs or time.perf_counter_ns()
             self._pendingTickNs = 0
+            self._lastCoalescedTicks = self._coalescedTicks
+            self._coalescedTicks = 0
             items = list(self._subscribers.items())
         dead = []
         for subKey, ref in items:
             sub = ref()
-            if sub is None:
+            if not _IsSubscriberAlive(sub):
                 dead.append(subKey)
                 continue
             try:
                 sub._OnVsyncTick(nowNs)
-            except RuntimeError:
-                dead.append(subKey)
+            except Exception as err:
+                if not _IsSubscriberAlive(sub):
+                    dead.append(subKey)
+                else:
+                    try:
+                        from tools.log import Log
+                        Log.Error(err)
+                    except Exception:
+                        pass
         if dead:
             with self._lock:
                 for subKey in dead:
@@ -181,16 +225,22 @@ class DwmVsyncPacer(QObject):
         with self._lock:
             self._pending = False
             self._pendingTickNs = 0
+            self._coalescedTicks = 0
             items = list(self._subscribers.items())
             self._subscribers.clear()
         for _, ref in items:
             sub = ref()
-            if sub is None:
+            if not _IsSubscriberAlive(sub):
                 continue
             try:
                 sub._FallbackToTimer()
-            except RuntimeError:
-                pass
+            except Exception as err:
+                if _IsSubscriberAlive(sub):
+                    try:
+                        from tools.log import Log
+                        Log.Error(err)
+                    except Exception:
+                        pass
 
 
 class VsyncTicker(QObject):
@@ -209,6 +259,12 @@ class VsyncTicker(QObject):
         self._active = False
         self._usingVsync = False
         self._lastNs = 0
+        self._startNs = 0
+        self._snapResidual = 0.0
+        self._snapUnlocked = False
+        self._mismatchStreak = 0
+        self._mismatchSign = 0
+        self._matchStreak = 0
 
         self._timer = QTimer(self)
         self._timer.setTimerType(Qt.TimerType.PreciseTimer)
@@ -244,24 +300,38 @@ class VsyncTicker(QObject):
             self._timer.setInterval(intervalMs)
         return intervalMs
 
+    def _ResetSnapState(self) -> None:
+        self._snapResidual = 0.0
+        self._snapUnlocked = False
+        self._mismatchStreak = 0
+        self._mismatchSign = 0
+        self._matchStreak = 0
+
     def start(self) -> None:
         if self._active:
             return
         self._active = True
+        self._ResetSnapState()
         pacer = DwmVsyncPacer.Instance()
         if pacer.Subscribe(self):
             self._usingVsync = True
-            # 首帧置 0，让第一次 VBlank 使用标准单帧周期 1/Hz，避免滚轮触发与 VBlank 相位随机导致的极小首步
+            # 首帧置 0，让第一次 VBlank 使用标准单帧周期 1/Hz，避免滚轮触发与 VBlank 相位随机导致的极小首步；
+            # 同时记录 _startNs，跳过早于本次 start() 积压在队列里的旧时间戳。
             self._lastNs = 0
+            self._startNs = time.perf_counter_ns()
         else:
             self._usingVsync = False
             self._clock.start()
             self._lastNs = 0
+            self._startNs = 0
             self._UpdateTimerInterval()
             self._timer.start()
 
     def stop(self) -> None:
         self._active = False
+        self._lastNs = 0
+        self._startNs = 0
+        self._ResetSnapState()
         if self._usingVsync:
             DwmVsyncPacer.Instance().Unsubscribe(self)
             self._usingVsync = False
@@ -270,6 +340,8 @@ class VsyncTicker(QObject):
 
     def _FallbackToTimer(self) -> None:
         self._usingVsync = False
+        self._startNs = 0
+        self._ResetSnapState()
         if self._active:
             self._clock.start()
             self._lastNs = 0
@@ -282,23 +354,86 @@ class VsyncTicker(QObject):
             return
         period = 1.0 / self._GetRefreshRate()
         if self._lastNs == 0:
+            if self._startNs > 0 and nowNs < self._startNs:
+                return
             dt = min(self._dtMax, period)
-        else:
-            rawDt = max(0.001, (nowNs - self._lastNs) / 1_000_000_000.0)
-            # 吸收 DwmFlush 线程唤醒 ±0.5ms 系统调度抖动：若接近刷新周期整数倍，锁定为精确周期倍，
-            # 防止 dt 忽大忽小在收尾阶段把 1px 步长撕成 0px/2px 交替颤抖；VRR/自定义源自动透传 rawDt。
-            frames = int(round(rawDt / period))
-            if frames >= 1 and abs(rawDt - frames * period) <= 0.25 * period:
-                dt = min(self._dtMax, frames * period)
-            else:
-                dt = min(self._dtMax, rawDt)
+            self._lastNs = nowNs
+            self._ResetSnapState()
+            self._InvokeCallback(dt)
+            return
+
+        rawDelta = (nowNs - self._lastNs) / 1_000_000_000.0
+        if rawDelta <= 0.0:
+            return
+        rawDt = max(0.001, rawDelta)
         self._lastNs = nowNs
+
+        if rawDt >= self._dtMax:
+            self._snapResidual = 0.0
+            self._mismatchStreak = 0
+            self._mismatchSign = 0
+            self._matchStreak = 0
+            self._InvokeCallback(self._dtMax)
+            return
+
+        nearestFrames = max(1, int(round(rawDt / period)))
+        rawErr = rawDt - nearestFrames * period
+
+        if self._snapUnlocked:
+            dt = min(self._dtMax, max(0.001, rawDt + self._snapResidual))
+            self._snapResidual = 0.0
+            if abs(rawErr) <= 0.08 * period:
+                self._matchStreak += 1
+                if self._matchStreak >= 6:
+                    self._snapUnlocked = False
+                    self._mismatchStreak = 0
+                    self._mismatchSign = 0
+                    self._matchStreak = 0
+            else:
+                self._matchStreak = 0
+            self._InvokeCallback(dt)
+            return
+
+        # 吸收 DwmFlush 线程唤醒 ±0.5ms 系统调度抖动并保留余差：
+        # 零均值抖动下锁定精确刷新周期倍，防止收尾阶段 1px 步长撕成 0/2px 颤抖；
+        # 若出现持续单向失配（混刷多屏 / VRR / 刷新率漂移），释放余差并退出吸附，确保长期速度与单调时钟一致。
+        effectiveDt = rawDt + self._snapResidual
+        frames = int(round(effectiveDt / period))
+        effErr = effectiveDt - frames * period
+
+        if abs(rawErr) > 0.08 * period:
+            sign = 1 if rawErr > 0 else -1
+            if sign == self._mismatchSign:
+                self._mismatchStreak += 1
+            else:
+                self._mismatchSign = sign
+                self._mismatchStreak = 1
+        else:
+            self._mismatchStreak = 0
+            self._mismatchSign = 0
+
+        if frames >= 1 and abs(effErr) <= 0.25 * period and self._mismatchStreak < 3:
+            snapped = frames * period
+            if snapped > self._dtMax:
+                dt = self._dtMax
+                self._snapResidual = 0.0
+            else:
+                dt = snapped
+                self._snapResidual = effErr
+        else:
+            dt = min(self._dtMax, max(0.001, effectiveDt))
+            self._snapResidual = 0.0
+            if self._mismatchStreak >= 2:
+                self._snapUnlocked = True
+                self._matchStreak = 0
+
         self._InvokeCallback(dt)
 
     def _OnTimerTick(self) -> None:
         if not self._active or self._usingVsync:
             self._timer.stop()
             return
+        self._UpdateTimerInterval()
         nowNs = self._clock.nsecsElapsed() if self._clock.isValid() else self._lastNs + self._timer.interval() * 1_000_000
         dt = min(self._dtMax, max(0.001, (nowNs - self._lastNs) / 1_000_000_000.0))
         self._lastNs = nowNs

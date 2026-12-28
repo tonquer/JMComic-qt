@@ -108,7 +108,7 @@ class SmoothScrollBar(QScrollBar):
             if abs(clampedTarget - self.__currentPos) <= snapEps:
                 self.__currentPos = float(clampedTarget)
 
-        if abs(clampedTarget - self.__currentPos) <= snapEps:
+        def _finish_at_target():
             oldSub = self._subOffset
             self._subOffset = 0.0
             if self.value() != clampedTarget:
@@ -122,10 +122,20 @@ class SmoothScrollBar(QScrollBar):
             self.__value = self.value()
             self.__currentPos = float(self.__value)
             self.MoveEvent.emit()
+
+        if abs(clampedTarget - self.__currentPos) <= snapEps:
+            _finish_at_target()
             return
 
         if useSubPixel:
-            snapped = math.floor(self.__currentPos * dpr + 0.5) / dpr
+            # 与 ComicItemDelegate.paint 使用同一负向取整规则（-floor(-x*dpr+0.5)），
+            # 确保半物理像素边界处（如 175% 下 2->122）收尾与实际渲染像素严格一致，不出现末两帧重复画面。
+            targetPhys = -math.floor(-clampedTarget * dpr + 0.5)
+            snappedPhys = -math.floor(-self.__currentPos * dpr + 0.5)
+            if snappedPhys == targetPhys or (diff > 0 and snappedPhys >= targetPhys) or (diff < 0 and snappedPhys <= targetPhys):
+                _finish_at_target()
+                return
+            snapped = snappedPhys / dpr
             snapped = max(float(self.minimum()), min(float(self.maximum()), snapped))
             nextVal = max(self.minimum(), min(self.maximum(), int(math.floor(snapped + 0.5))))
             newSub = snapped - nextVal
@@ -171,6 +181,11 @@ class SmoothScrollBar(QScrollBar):
     def ScrollValue(self, value):
         if not self.__ticker.isActive():
             self.__value = self.value()
+        else:
+            rem = self.__endValue - self.__currentPos
+            # 反向输入时取消尚未走完的原方向距离，避免反向滚动仍继续向前滑的延迟感
+            if rem * value < 0.0:
+                self.__value = self.__currentPos
         self.__value += value
         self.__value = max(self.minimum(), self.__value)
         self.__value = min(self.maximum(), self.__value)

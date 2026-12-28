@@ -679,13 +679,21 @@ class ComicItemDelegate(QStyledItemDelegate):
         painter.save()
 
         subOffset = 0.0
-        if owner is not None and hasattr(owner, "vScrollBar") and owner.vScrollBar is not None:
+        scrollVal = 0
+        hasVBar = owner is not None and hasattr(owner, "vScrollBar") and owner.vScrollBar is not None
+        if hasVBar:
             subOffset = float(getattr(owner.vScrollBar, "subOffset", 0.0) or 0.0)
+            scrollVal = int(owner.vScrollBar.value())
         if dpr > 1.0 + 1e-6 or abs(subOffset) > 1e-9:
-            # 将整张卡片统一对齐到物理像素网格（含 1 物理像素亚像素滚动偏移），
-            # 让封面、边框、徽标与文字作为整体同步逐物理像素滑动，消除小数 DPI 收尾颤抖。
+            # 将卡片内容坐标与滚动位移分别对齐到物理像素网格（含 1 物理像素亚像素滚动偏移），
+            # 让封面、边框、徽标与文字作为整体同步逐物理像素滑动，并与 SmoothScrollBar 尾段物理坐标严格一致。
             snapDx = math.floor(rect.x() * dpr + 0.5) / dpr - rect.x()
-            snapDy = math.floor((rect.y() - subOffset) * dpr + 0.5) / dpr - rect.y()
+            if hasVBar:
+                contentPhysY = math.floor((rect.y() + scrollVal) * dpr + 0.5)
+                scrollPhysY = -math.floor(-(scrollVal + subOffset) * dpr + 0.5)
+                snapDy = (contentPhysY - scrollPhysY) / dpr - rect.y()
+            else:
+                snapDy = math.floor((rect.y() - subOffset) * dpr + 0.5) / dpr - rect.y()
             if abs(snapDx) > 1e-9 or abs(snapDy) > 1e-9:
                 painter.translate(snapDx, snapDy)
 

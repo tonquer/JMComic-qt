@@ -540,6 +540,52 @@ class ComicListScrollSyncTest(unittest.TestCase):
         sb.Stop()
         self.assertEqual(sb.subOffset, 0.0)
 
+    def test_smooth_scroll_bar_nonzero_origin_no_duplicate_final_frame_and_reverse(self):
+        import math
+
+        _, _, _, lst = self._build_window(item_count=40)
+        sb = lst.vScrollBar
+        vp = lst.viewport()
+        dpr = 1.75
+        dt = 1.0 / 120.0
+
+        for start_val, end_val in ((2, 122), (3, 123), (121, 1)):
+            sb.ResetValue(start_val)
+            sb._SmoothScrollBar__endValue = float(end_val)
+            sb._SmoothScrollBar__value = end_val
+            sb._SmoothScrollBar__currentPos = float(start_val)
+            sb._SmoothScrollBar__ticker._active = True
+
+            def _rendered_phys():
+                return -math.floor(-(sb.value() + sb.subOffset) * dpr + 0.5)
+
+            phys_seq = [_rendered_phys()]
+            with patch.object(sb, "_GetRefreshRate", return_value=120.0), \
+                 patch.object(vp, "devicePixelRatioF", return_value=dpr):
+                for _ in range(160):
+                    sb._Advance(dt)
+                    phys_seq.append(_rendered_phys())
+                    if not sb._SmoothScrollBar__ticker.isActive():
+                        break
+
+            self.assertEqual(sb.value(), end_val)
+            self.assertEqual(sb.subOffset, 0.0)
+            deltas = [b - a for a, b in zip(phys_seq, phys_seq[1:])]
+            if end_val > start_val:
+                self.assertTrue(all(d >= 1 for d in deltas), f"{start_val}->{end_val} bad deltas={deltas}")
+            else:
+                self.assertTrue(all(d <= -1 for d in deltas), f"{start_val}->{end_val} bad deltas={deltas}")
+
+        # Reverse wheel input cancels remaining forward target distance immediately
+        sb.ResetValue(100)
+        sb._SmoothScrollBar__ticker._active = True
+        sb._SmoothScrollBar__currentPos = 100.0
+        sb._SmoothScrollBar__endValue = 360.0
+        sb._SmoothScrollBar__value = 360
+        sb.ScrollValue(-120)
+        self.assertEqual(sb._SmoothScrollBar__endValue, 0.0)
+        sb.Stop()
+
 
 if __name__ == "__main__":
     unittest.main()
