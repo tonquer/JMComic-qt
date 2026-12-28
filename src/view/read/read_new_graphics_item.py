@@ -412,6 +412,12 @@ class ReadNewGraphicsItem(QGraphicsItem):
         # 绘制优先级：QMovie 当前帧 > 静态 QPixmap > 占位框。
         # 注意 currentPixmap() 返回的是内部帧的共享副本，每帧取的开销约等于一次
         # 引用计数，不要缓存它（缓存了就永远停在某一帧）。
+        ox = oy = 0.0
+        if not self._fit and widget is not None:
+            view = widget.parent()
+            if view is not None and not getattr(view, "_opengl", True):
+                ox, oy = getattr(view, "_soft_sub_offset", (0.0, 0.0))
+
         from_movie = self._movie is not None
         pm = self._movie.currentPixmap() if from_movie else None
         if pm is None or pm.isNull():
@@ -452,8 +458,10 @@ class ReadNewGraphicsItem(QGraphicsItem):
                 # 是同一批物理像素，dpr 在换算中正好抵消，drawPixmap 一定走
                 # 精确 1:1 快路径。（实测差 0.001 逻辑像素就会掉到缩放路径，
                 # 慢 3~5 倍，所以这里不赌 Qt 的四舍五入。）
-                self._draw_padded_pixmap(painter, pm, sr,
-                                         self._pixmap_draw_rect(pm))
+                draw_rect = self._pixmap_draw_rect(pm)
+                if ox != 0.0 or oy != 0.0:
+                    draw_rect = draw_rect.translated(ox, oy)
+                self._draw_padded_pixmap(painter, pm, sr, draw_rect)
             return
         # 未加载完/失败：画占位框（红色 = 失败，灰色 = 加载中）
         if self._fit:
@@ -469,6 +477,8 @@ class ReadNewGraphicsItem(QGraphicsItem):
             rect = self._fit_draw_rect(pw, ph)
         else:
             rect = self._padded_rect()
+            if ox != 0.0 or oy != 0.0:
+                rect = rect.translated(ox, oy)
         # view 开了 DontSavePainterState（Qt 不自动保存/恢复 painter 状态），
         # 这里改过的 pen/brush/font 必须自己 save+restore，否则会污染后画的 item
         painter.save()

@@ -678,6 +678,17 @@ class ComicItemDelegate(QStyledItemDelegate):
 
         painter.save()
 
+        subOffset = 0.0
+        if owner is not None and hasattr(owner, "vScrollBar") and owner.vScrollBar is not None:
+            subOffset = float(getattr(owner.vScrollBar, "subOffset", 0.0) or 0.0)
+        if dpr > 1.0 + 1e-6 or abs(subOffset) > 1e-9:
+            # 将整张卡片统一对齐到物理像素网格（含 1 物理像素亚像素滚动偏移），
+            # 让封面、边框、徽标与文字作为整体同步逐物理像素滑动，消除小数 DPI 收尾颤抖。
+            snapDx = math.floor(rect.x() * dpr + 0.5) / dpr - rect.x()
+            snapDy = math.floor((rect.y() - subOffset) * dpr + 0.5) / dpr - rect.y()
+            if abs(snapDx) > 1e-9 or abs(snapDy) > 1e-9:
+                painter.translate(snapDx, snapDy)
+
         # 1. Hover card container
         isHover = bool(option.state & QStyle.StateFlag.State_MouseOver)
         if not isHover and owner is not None and getattr(owner, "_hoveredRow", -1) == index.row():
@@ -703,16 +714,16 @@ class ComicItemDelegate(QStyledItemDelegate):
             pm, ox, oy, _, _ = self._GetShieldPixmap(card.coverW, card.coverH, dpr)
             if pm is not None and not pm.isNull():
                 drawPos = QPointF(
-                    math.floor((coverX + ox) * dpr + 0.5) / dpr,
-                    math.floor((coverY + oy) * dpr + 0.5) / dpr,
+                    rect.x() + math.floor((coverX - rect.x() + ox) * dpr + 0.5) / dpr,
+                    rect.y() + math.floor((coverY - rect.y() + oy) * dpr + 0.5) / dpr,
                 )
                 painter.drawPixmap(drawPos, pm)
                 drawnCover = True
         elif card._roundedPixmap is not None and not card._roundedPixmap.isNull():
-            # Align to Qt's qRound (half-away-from-zero) physical pixel grid so covers
-            # stay locked to card/text coordinates without banker's-rounding +-1px jiggle
-            drawX = math.floor((coverX + card._drawOffsetX) * dpr + 0.5) / dpr
-            drawY = math.floor((coverY + card._drawOffsetY) * dpr + 0.5) / dpr
+            # 基于卡片局部偏移对齐到物理像素网格（配合整卡 painter.translate），
+            # 封面与文字/边框的物理间距在任意滚动位置恒定不变，彻底消除相对跳动。
+            drawX = rect.x() + math.floor((coverX - rect.x() + card._drawOffsetX) * dpr + 0.5) / dpr
+            drawY = rect.y() + math.floor((coverY - rect.y() + card._drawOffsetY) * dpr + 0.5) / dpr
             drawPos = QPointF(drawX, drawY)
             if card.isSelect is not None:
                 painter.save()
@@ -724,8 +735,8 @@ class ComicItemDelegate(QStyledItemDelegate):
 
             if card.isSelect:
                 selectPm = self._GetSelectPixmap(dpr)
-                sx = math.floor((drawX + card._drawW - 22 - 8) * dpr + 0.5) / dpr
-                sy = math.floor((drawY + 8) * dpr + 0.5) / dpr
+                sx = rect.x() + math.floor((drawX - rect.x() + card._drawW - 22 - 8) * dpr + 0.5) / dpr
+                sy = rect.y() + math.floor((drawY - rect.y() + 8) * dpr + 0.5) / dpr
                 painter.drawPixmap(QPointF(sx, sy), selectPm)
             drawnCover = True
 
@@ -760,7 +771,9 @@ class ComicItemDelegate(QStyledItemDelegate):
                 newPm = self._GetNewPixmap(dpr)
                 if not newPm.isNull():
                     iconY = y + (_META_ROW_HEIGHT - _CATEGORY_ICON_SIZE) // 2
-                    painter.drawPixmap(rowX, iconY, newPm)
+                    nx = rect.x() + math.floor((rowX - rect.x()) * dpr + 0.5) / dpr
+                    ny = rect.y() + math.floor((iconY - rect.y()) * dpr + 0.5) / dpr
+                    painter.drawPixmap(QPointF(nx, ny), newPm)
                 rowX += _CATEGORY_ICON_SIZE + _CATEGORY_ICON_GAP
                 availW = max(0, availW - (_CATEGORY_ICON_SIZE + _CATEGORY_ICON_GAP))
             if card.categoryVisible and card.categoryText and availW > 0:
@@ -785,7 +798,9 @@ class ComicItemDelegate(QStyledItemDelegate):
                 sx = contentX
                 if not starPm.isNull():
                     iconY = y + (_META_ROW_HEIGHT - _STAR_ICON_SIZE) // 2
-                    painter.drawPixmap(sx, iconY, starPm)
+                    stx = rect.x() + math.floor((sx - rect.x()) * dpr + 0.5) / dpr
+                    sty = rect.y() + math.floor((iconY - rect.y()) * dpr + 0.5) / dpr
+                    painter.drawPixmap(QPointF(stx, sty), starPm)
                     sx += _STAR_ICON_SIZE + _STAR_TEXT_GAP
                     textW = max(0, starMaxW - (_STAR_ICON_SIZE + _STAR_TEXT_GAP))
                 else:

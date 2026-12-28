@@ -146,3 +146,4 @@ test/__init__.py
 .vscode
 data/
 /dev
+codegraph.json

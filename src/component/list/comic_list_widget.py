@@ -35,6 +35,8 @@ class ComicListWidget(BaseListWidget):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.itemClicked.connect(self.SelectItem)
         self.setItemDelegate(ComicItemDelegate(self))
+        if self.vScrollBar is not None and hasattr(self.vScrollBar, "SetSubPixelViewport"):
+            self.vScrollBar.SetSubPixelViewport(self.viewport())
         self.setMouseTracking(True)
         self.viewport().setMouseTracking(True)
         self.viewport().setAttribute(Qt.WidgetAttribute.WA_Hover, True)
@@ -171,7 +173,12 @@ class ComicListWidget(BaseListWidget):
                     else:
                         self._hoveredRow = -1
                 dpr = vp.devicePixelRatioF() or 1.0
-                if abs(dy * dpr - round(dy * dpr)) > 1e-3 or abs(dx * dpr - round(dx * dpr)) > 1e-3:
+                subOffset = float(getattr(self.vScrollBar, "subOffset", 0.0) or 0.0) if self.vScrollBar is not None else 0.0
+                if (
+                    abs(subOffset) > 1e-9
+                    or abs(dy * dpr - round(dy * dpr)) > 1e-3
+                    or abs(dx * dpr - round(dx * dpr)) > 1e-3
+                ):
                     vp.update()
 
     def leaveEvent(self, event):

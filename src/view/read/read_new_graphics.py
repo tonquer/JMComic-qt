@@ -196,8 +196,9 @@ class ReadNewGraphics(QGraphicsView):
         self._pending_scroll_s = None  # 模式切换期间的待定滚动位置：
                                        # 切换后滚动条 range 异步更新，期间每次 range
                                        # 变化都把位置按回这个值，防止跳到别处
-        self._sub = 0.0          # 亚像素偏移 [0,1)：滚动条只走整数，小数部分由视图 transform 承载
+        self._sub = 0.0          # 亚像素偏移：滚动条只走整数，小数部分由 OpenGL transform 或软件物理像素偏移承载
         self._sub_applied = 0.0  # 已应用到 transform 的偏移（去重，避免无谓的全量重绘）
+        self._soft_sub_offset = (0.0, 0.0)  # 软件高 DPI 模式的逐物理像素绘制平移 (ox, oy)，不触发 setTransform
         self._cur_idx = -1       # 上次发出的"当前是第几张图"（indexChanged 去重；-1=还没有图）
 
         # 滚动条范围变化 = 内容变长/变短（图片修正、追加、模式切换），
@@ -342,6 +343,8 @@ class ReadNewGraphics(QGraphicsView):
             gl.setFormat(fmt)
             # gl.setContextMenuPolicy(Qt.CustomContextMenu)
             self._openglWidget = gl
+            self._soft_sub_offset = (0.0, 0.0)
+            self._sub_applied = float("nan")
             self.setViewport(gl)
             self.setViewportUpdateMode(QGraphicsView.FullViewportUpdate)
         else:
@@ -350,6 +353,7 @@ class ReadNewGraphics(QGraphicsView):
             self.setViewportUpdateMode(QGraphicsView.MinimalViewportUpdate)
             # 切回软件模式时主动清零残留的亚像素 transform（页模式与滚动模式都干净）
             self._sub = 0.0
+            self._soft_sub_offset = (0.0, 0.0)
             self._apply_sub_transform()
 
         gen = self._session_gen
@@ -1704,18 +1708,22 @@ class ReadNewGraphics(QGraphicsView):
         max_s = self._page_scroll_max(self._page)
         target = max(0.0, min(self._sw_target, max_s))
         self._sw_target = target
+        dpr = max(1.0, float(self.devicePixelRatioF() or 1.0))
+        snap_eps = min(ReadNewScroller.WHEEL_SNAP_EPSILON, 0.5 / dpr)
         diff = target - self._page_scroll
-        if abs(diff) <= ReadNewScroller.WHEEL_SNAP_EPSILON:
+        if abs(diff) <= snap_eps:
             self._page_scroll = target
             self._place_page(self._page, 0.0)
             self._sw_anim.stop()
             return
         step = diff * (1.0 - math.exp(-ReadNewScroller.WHEEL_SMOOTHING_RATE * dt))
-        min_step = ReadNewScroller.WHEEL_MIN_SPEED * dt
+        hz = self._sw_anim._GetRefreshRate()
+        phys_step_per_frame = max(1, int(round(120.0 / hz)))
+        min_step = ((phys_step_per_frame * hz) / dpr) * dt
         if abs(step) < min_step:
             step = math.copysign(min(abs(diff), min_step), diff)
         self._page_scroll += step
-        if abs(target - self._page_scroll) <= ReadNewScroller.WHEEL_SNAP_EPSILON:
+        if abs(target - self._page_scroll) <= snap_eps:
             self._page_scroll = target
             self._place_page(self._page, 0.0)
             self._sw_anim.stop()
@@ -1788,7 +1796,12 @@ class ReadNewGraphics(QGraphicsView):
                     y = (self.viewport().height() - h * z) / 2.0
                 it.set_geometry(w, h)
                 it.setTransform(QTransform.fromScale(z, z))
-                it.setPos(x + rdx * offset, y + rdy * offset)
+                px = x + rdx * offset
+                py = y + rdy * offset
+                if not self._opengl:
+                    px = self._snap_px(px)
+                    py = self._snap_px(py)
+                it.setPos(px, py)
                 it.setVisible(True)
                 continue
             it.set_geometry(w, h)
@@ -2094,6 +2107,7 @@ class ReadNewGraphics(QGraphicsView):
             self._pending_scroll_s = None
             # 进页模式：清掉亚像素偏移（页模式不用 transform），显示锚点所在页
             self._sub = 0.0
+            self._soft_sub_offset = (0.0, 0.0)
             self._apply_sub_transform()
             self._page_pan = QPointF(0.0, 0.0)   # 平移复位
             self._cancel_page_gestures(commit_anim=False)
@@ -2238,10 +2252,48 @@ class ReadNewGraphics(QGraphicsView):
         L = self._viewport_len()
         s = max(0.0, min(s, max(0.0, self._total - L)))
         v = self._s_to_bar(s)
-        # Qt 6 CPU 软件光栅化（QRasterPaintEngine）对 1:1 drawPixmap 不做亚像素双线性插值，
-        # 仅在 OpenGL 视口下启用 _sub transform；软件模式保持整数像素滚动，恢复 MinimalViewportUpdate
-        # 局部刷新并避免每帧 setTransform 触发全屏重绘与 updateScrollBars/rangeChanged 风暴。
-        if snap or not self._opengl:
+        # Qt 6 CPU 软件光栅化（QRasterPaintEngine）对 1:1 drawPixmap 在物理像素网格上走无模糊极速拷贝；
+        # 软件模式下不调用 setTransform（避免触发 updateScrollBars/rangeChanged 风暴），
+        # 在高 DPI（如 125%/150%/175%/200%）下把位置对齐到精确物理像素网格（1/dpr 逻辑像素），
+        # 整数部分写滚动条、余量通过 _soft_sub_offset 交由 item.paint 平移，实现逐物理像素丝滑滚动。
+        if not self._opengl:
+            if math.isnan(self._sub_applied) or abs(self._sub_applied) >= 1e-9:
+                self._sub = 0.0
+                self._apply_sub_transform()
+            dpr = self.devicePixelRatioF() or 1.0
+            old_sub = self._sub
+            bar = self._bar()
+            if snap or abs(dpr - 1.0) < 1e-6:
+                self._sub = 0.0
+                self._soft_sub_offset = (0.0, 0.0)
+                vi = int(math.floor(v + 0.5))
+            else:
+                # 使用半进一取整（floor(x+0.5)）而非 Python 银行家舍入 round()，
+                # 避免 175% 等小数 DPI 落到 .5 物理像素边界时出现 0px/2px 跳步或停稳微弹。
+                v_phys = math.floor(v * dpr + 0.5) / dpr
+                vi = int(math.floor(v_phys + 0.5))
+                lo_b, hi_b = bar.minimum(), bar.maximum()
+                if hi_b >= lo_b:
+                    vi = max(lo_b, min(hi_b, vi))
+                sub = v_phys - vi
+                if abs(sub) > 0.8:
+                    sub = math.copysign(0.8, sub)
+                if abs(sub) < 1e-9:
+                    sub = 0.0
+                self._sub = sub
+                if sub == 0.0:
+                    self._soft_sub_offset = (0.0, 0.0)
+                elif ReadMode.isUpDown(self._mode):
+                    self._soft_sub_offset = (0.0, -sub)
+                else:
+                    self._soft_sub_offset = (-sub, 0.0)
+            if bar.value() != vi:
+                bar.setValue(vi)
+            if abs(self._sub - old_sub) > 1e-9:
+                self.viewport().update()
+            return
+        self._soft_sub_offset = (0.0, 0.0)
+        if snap:
             self._sub = 0.0
             v = int(round(v))
             bar = self._bar()
@@ -2286,9 +2338,14 @@ class ReadNewGraphics(QGraphicsView):
         """静止后吸附回设备像素网格：恢复物理像素对齐（边缘清晰、无重采样模糊）。"""
         if abs(self._sub) < 1e-6:
             return
+        # 软件高 DPI 模式下 _set_scroll_min_s 每帧已精确落在物理像素网格上，
+        # 无需在停稳时再通过 _snap_px(cur) 二次折算（尤其在右左滚动 L*dpr 为小数时，
+        # 二次折算 s 与 v=-(s+L) 的网格不一致反而会触发 1px 停稳回弹）。
+        if not self._opengl:
+            return
         dpr = self.devicePixelRatioF() or 1.0
         cur = self._scroll_min_s()
-        if not self._opengl or abs(dpr - 1.0) < 1e-6:
+        if abs(dpr - 1.0) < 1e-6:
             self._set_scroll_min_s(round(cur), snap=True)
             return
         # OpenGL 高 DPI 下吸附到最近物理像素（误差 <=0.5 物理像素），避免停稳时 1 物理像素抽动
@@ -2404,8 +2461,8 @@ class ReadNewGraphics(QGraphicsView):
     def _snap_px(self, v: float) -> float:
         """对齐到设备像素网格。浮点布局坐标经四舍五入后，相邻图片边缘会落在
         半个物理像素上，绘制时露出背景形成白色细缝；所有坐标/长度对齐后消失。"""
-        dpr = self.devicePixelRatioF()
-        return round(v * dpr) / dpr
+        dpr = self.devicePixelRatioF() or 1.0
+        return math.floor(v * dpr + 0.5) / dpr
 
     def _update_cross(self):
         """按视口尺寸重算 cross（垂直于滚动轴的固定尺寸）。
@@ -3779,6 +3836,7 @@ class ReadNewGraphics(QGraphicsView):
         self._update_cross()            # 视口尺寸确定后才能算 cross
         if not ReadMode.isScroll(self._mode):
             self._sub = 0.0             # 页模式不用亚像素 transform，确保清零
+            self._soft_sub_offset = (0.0, 0.0)
             self._apply_sub_transform()
             # 页模式也要清 _first_show——否则它一直为 True，jump_to_index 的
             # 页模式分支会永远走"等 showEvent"路径，跳页只改页码不刷新显示
@@ -4183,6 +4241,7 @@ class ReadNewGraphics(QGraphicsView):
         self._total = 0.0
         self._sub = 0.0
         self._sub_applied = 0.0
+        self._soft_sub_offset = (0.0, 0.0)
         self.setTransform(QTransform())
         self._update_scene_rect()
         self._dragging = False

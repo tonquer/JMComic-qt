@@ -22,11 +22,11 @@
      <property name="enabled">
       <bool>true</bool>
      </property>
-     <property name="role" stdset="0">
-      <string notr="true">danger</string>
-     </property>
      <property name="text">
       <string>你修改的部分设置，需要重启生效</string>
+     </property>
+     <property name="role" stdset="0">
+      <string notr="true">danger</string>
      </property>
     </widget>
    </item>
@@ -96,9 +96,9 @@
         <property name="geometry">
          <rect>
           <x>0</x>
-          <y>-1756</y>
+          <y>0</y>
           <width>732</width>
-          <height>3295</height>
+          <height>3710</height>
          </rect>
         </property>
         <property name="styleSheet">
@@ -239,7 +239,7 @@
             <item>
              <layout class="QHBoxLayout" name="horizontalLayout_theme_color">
               <item>
-               <widget class="QComboBox" name="colorBox">
+               <widget class="WheelComboBox" name="colorBox">
                 <item>
                  <property name="text">
                   <string>橙色</string>
@@ -288,7 +288,7 @@
             <item>
              <layout class="QHBoxLayout" name="horizontalLayout_dialog_btn_style">
               <item>
-               <widget class="QComboBox" name="dialogButtonStyleBox">
+               <widget class="WheelComboBox" name="dialogButtonStyleBox">
                 <item>
                  <property name="text">
                   <string>跟随系统（Win左确定 / Mac右确定）</string>
@@ -1202,14 +1202,14 @@
                 <property name="toolTip">
                  <string>设置当前页之后预取的图片数量，下载并发数固定为5</string>
                 </property>
-                <property name="role" stdset="0">
-                 <string notr="true">helpIcon</string>
-                </property>
                 <property name="text">
                  <string>ⓘ</string>
                 </property>
                 <property name="alignment">
                  <set>Qt::AlignmentFlag::AlignCenter</set>
+                </property>
+                <property name="role" stdset="0">
+                 <string notr="true">helpIcon</string>
                 </property>
                </widget>
               </item>
@@ -1286,11 +1286,11 @@
                 <property name="toolTip">
                  <string>&lt;html&gt;&lt;head/&gt;&lt;body&gt;&lt;p&gt;滚动模式下，显示的范围，需小于预下载数量，调大滚动时可减少加载图的闪烁&lt;/p&gt;&lt;/body&gt;&lt;/html&gt;</string>
                 </property>
-                <property name="role" stdset="0">
-                 <string notr="true">helpIcon</string>
-                </property>
                 <property name="text">
                  <string>ⓘ</string>
+                </property>
+                <property name="role" stdset="0">
+                 <string notr="true">helpIcon</string>
                 </property>
                </widget>
               </item>
@@ -1329,14 +1329,14 @@
                 <property name="toolTip">
                  <string>预取页数大于剩余页数时，提前预取下一章节</string>
                 </property>
-                <property name="role" stdset="0">
-                 <string notr="true">helpIcon</string>
-                </property>
                 <property name="text">
                  <string>ⓘ</string>
                 </property>
                 <property name="alignment">
                  <set>Qt::AlignmentFlag::AlignCenter</set>
+                </property>
+                <property name="role" stdset="0">
+                 <string notr="true">helpIcon</string>
                 </property>
                </widget>
               </item>
@@ -1375,14 +1375,14 @@
                 <property name="toolTip">
                  <string>忽略预取数量限制，预取当前页之后直到本章末尾的全部图片</string>
                 </property>
-                <property name="role" stdset="0">
-                 <string notr="true">helpIcon</string>
-                </property>
                 <property name="text">
                  <string>ⓘ</string>
                 </property>
                 <property name="alignment">
                  <set>Qt::AlignmentFlag::AlignCenter</set>
+                </property>
+                <property name="role" stdset="0">
+                 <string notr="true">helpIcon</string>
                 </property>
                </widget>
               </item>
@@ -1723,14 +1723,14 @@
             </item>
             <item>
              <widget class="QLabel" name="modelPathStatusLabel">
-              <property name="role" stdset="0">
-               <string notr="true">muted</string>
-              </property>
               <property name="text">
                <string/>
               </property>
               <property name="wordWrap">
                <bool>true</bool>
+              </property>
+              <property name="role" stdset="0">
+               <string notr="true">muted</string>
               </property>
              </widget>
             </item>
@@ -3202,11 +3202,11 @@
  <resources/>
  <connections/>
  <buttongroups>
-  <buttongroup name="showCloseButtonGroup"/>
-  <buttongroup name="themeGroup"/>
   <buttongroup name="saveNameGroup"/>
-  <buttongroup name="proxyGroup"/>
+  <buttongroup name="showCloseButtonGroup"/>
   <buttongroup name="logGroup"/>
+  <buttongroup name="proxyGroup"/>
+  <buttongroup name="themeGroup"/>
   <buttongroup name="languageGroup"/>
  </buttongroups>
 </ui>

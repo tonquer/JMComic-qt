@@ -503,6 +503,156 @@ class ReadScrollerVsyncTests(unittest.TestCase):
         self.assertIsNone(view._page_anim_mode)
         self.assertEqual(view._page, 2)
 
+    def test_vsync_ticker_absorbs_dwm_wakeup_jitter_at_120hz(self):
+        from component.scroll.vsync_pacer import VsyncTicker
+
+        dts = []
+        ticker = VsyncTicker(dts.append)
+        ticker._active = True
+        ticker._usingVsync = True
+        ticker._lastNs = 0
+
+        with patch.object(ticker, "_GetRefreshRate", return_value=120.0):
+            base = 1_000_000_000
+            # First tick uses exact 1/120s instead of random wheel-to-vblank phase
+            ticker._OnVsyncTick(base)
+            # Simulated DwmFlush +-0.6ms wakeup noise around 8.333ms
+            ticker._OnVsyncTick(base + 7_800_000)
+            ticker._OnVsyncTick(base + 16_700_000)
+            ticker._OnVsyncTick(base + 24_500_000)
+            # One genuinely dropped frame (~16.5ms -> 2/120s)
+            ticker._OnVsyncTick(base + 41_000_000)
+
+        period = 1.0 / 120.0
+        self.assertAlmostEqual(dts[0], period, places=6)
+        self.assertAlmostEqual(dts[1], period, places=6)
+        self.assertAlmostEqual(dts[2], period, places=6)
+        self.assertAlmostEqual(dts[3], period, places=6)
+        self.assertAlmostEqual(dts[4], 2.0 * period, places=6)
+
+    def test_reader_tail_120hz_175dpi_software_steps_exact_physical_pixels(self):
+        class _FakeBar:
+            def __init__(self, hi=3200):
+                self._val = 0
+                self._min = 0
+                self._max = hi
+
+            def minimum(self):
+                return self._min
+
+            def maximum(self):
+                return self._max
+
+            def value(self):
+                return self._val
+
+            def setValue(self, v):
+                self._val = max(self._min, min(self._max, int(v)))
+
+        class _DummyVp:
+            def __init__(self, owner):
+                self.updates = 0
+                self._owner = owner
+
+            def update(self):
+                self.updates += 1
+
+            def parent(self):
+                return self._owner
+
+        class _HiDpiSoftwareView(QObject):
+            def __init__(self):
+                super().__init__()
+                self._opengl = False
+                self._mode = ReadMode.UpDown
+                self._total = 4000.0
+                self._sub = 0.0
+                self._sub_applied = 0.0
+                self._soft_sub_offset = (0.0, 0.0)
+                self._bar_obj = _FakeBar()
+                self._vp = _DummyVp(self)
+                self.transform_calls = []
+
+            def _viewport_len(self):
+                return 800.0
+
+            def _bar(self):
+                return self._bar_obj
+
+            def verticalScrollBar(self):
+                return self._bar_obj
+
+            def horizontalScrollBar(self):
+                return self._bar_obj
+
+            def viewport(self):
+                return self._vp
+
+            def devicePixelRatioF(self):
+                return 1.75
+
+            def _snap_rest(self):
+                pass
+
+            def setTransform(self, *a):
+                self.transform_calls.append(a)
+
+            def _s_to_bar(self, s):
+                return ReadNewGraphics._s_to_bar(self, s)
+
+            def _scroll_min_s(self):
+                return ReadNewGraphics._scroll_min_s(self)
+
+            def _set_scroll_min_s(self, s, snap=False):
+                return ReadNewGraphics._set_scroll_min_s(self, s, snap=snap)
+
+        view = _HiDpiSoftwareView()
+        vp = view._vp
+        transform_calls = view.transform_calls
+
+        scroller = ReadNewScroller(view)
+        scroller._wheel_ticker._GetRefreshRate = lambda: 120.0
+        scroller._target_s = 120.0
+        scroller._anim_pos = 0.0
+
+        dt = 1.0 / 120.0
+        phys_positions = [0]
+        for _ in range(120):
+            scroller._wheel_tick(dt)
+            cur_s = view._scroll_min_s()
+            cur_phys = cur_s * 1.75
+            # Must always align to an exact integer physical pixel
+            self.assertAlmostEqual(cur_phys, round(cur_phys), places=5)
+            phys_positions.append(int(round(cur_phys)))
+            if abs(cur_s - 120.0) <= 1e-6:
+                break
+
+        self.assertEqual(phys_positions[-1], int(round(120.0 * 1.75)))
+        self.assertEqual(transform_calls, [])
+        deltas = [b - a for a, b in zip(phys_positions, phys_positions[1:])]
+        # Every single frame must advance monotonically by >= 1 physical pixel (zero frozen frames)
+        self.assertTrue(all(d >= 1 for d in deltas), f"frozen or reverse frame in deltas={deltas}")
+        # Tail must settle smoothly at 1 physical pixel per frame without 2/0/1 oscillation
+        self.assertTrue(all(d == 1 for d in deltas[-8:]), f"jittery tail deltas={deltas[-12:]}")
+
+        # Verify item.paint applies _soft_sub_offset in software mode
+        view._set_scroll_min_s(1.0 / 1.75)
+        self.assertAlmostEqual(view._soft_sub_offset[1], -(view._sub), places=6)
+        item = ReadNewGraphicsItem(0)
+        item.set_geometry(100.0, 100.0)
+        pm = QPixmap(175, 175)
+        pm.fill(QColor("#ffffff"))
+        pm.setDevicePixelRatio(1.75)
+        item.pixmap = pm
+        drawn_rects = []
+        item._draw_padded_pixmap = lambda _p, _pm, _sr, rect: drawn_rects.append(rect)
+        img = QImage(200, 200, QImage.Format.Format_ARGB32)
+        painter = QPainter(img)
+        item.paint(painter, None, vp)
+        painter.end()
+        self.assertEqual(len(drawn_rects), 1)
+        self.assertAlmostEqual(drawn_rects[0].y(), view._soft_sub_offset[1], places=6)
+
 
 if __name__ == "__main__":
     unittest.main()

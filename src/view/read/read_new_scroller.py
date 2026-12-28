@@ -109,8 +109,11 @@ class ReadNewScroller(QObject):
         target = max(0.0, min(hi, self._target_s))
         self._target_s = target
 
+        dpr = max(1.0, float(view.devicePixelRatioF() or 1.0)) if hasattr(view, "devicePixelRatioF") else 1.0
+        snap_eps = min(self.WHEEL_SNAP_EPSILON, 0.5 / dpr)
+
         diff = target - self._anim_pos
-        if abs(diff) <= self.WHEEL_SNAP_EPSILON:
+        if abs(diff) <= snap_eps:
             self._anim_pos = target
             view._set_scroll_min_s(target)
             self._wheel_ticker.stop()
@@ -119,12 +122,17 @@ class ReadNewScroller(QObject):
             return
 
         step = diff * (1.0 - math.exp(-self.WHEEL_SMOOTHING_RATE * dt))
-        min_step = self.WHEEL_MIN_SPEED * dt
+        # 按屏幕刷新率与 DPR 锁定收尾最低速度：120Hz+ 下每帧精确 1 物理像素，60Hz 下每帧 2 物理像素，
+        # 消除高刷下 <1px/帧 产生的 0px 空帧停顿，以及 125%/150%/175% 小数 DPI 下的 2px/1px 拍频颤抖。
+        hz = self._wheel_ticker._GetRefreshRate()
+        phys_step_per_frame = max(1, int(round(120.0 / hz)))
+        min_speed = (phys_step_per_frame * hz) / dpr
+        min_step = min_speed * dt
         if abs(step) < min_step:
             step = math.copysign(min(abs(diff), min_step), diff)
         self._anim_pos += step
 
-        if abs(target - self._anim_pos) <= self.WHEEL_SNAP_EPSILON:
+        if abs(target - self._anim_pos) <= snap_eps:
             self._anim_pos = target
             view._set_scroll_min_s(target)
             self._wheel_ticker.stop()

@@ -59,6 +59,7 @@ class DwmVsyncPacer(QObject):
         self._activeEvent = threading.Event()
         self._stop = False
         self._pending = False
+        self._pendingTickNs = 0
         self._thread = None
         self._dwm = None
         self._available = False
@@ -139,10 +140,12 @@ class DwmVsyncPacer(QObject):
                 self._activeEvent.clear()
                 self.dwmFailed.emit()
                 break
+            tickNs = time.perf_counter_ns()
             with self._lock:
                 if not self._subscribers or self._pending:
                     continue
                 self._pending = True
+                self._pendingTickNs = tickNs
             try:
                 self.vsyncTick.emit()
             except Exception:
@@ -152,9 +155,10 @@ class DwmVsyncPacer(QObject):
                 break
 
     def _DispatchTick(self) -> None:
-        nowNs = time.perf_counter_ns()
         with self._lock:
             self._pending = False
+            nowNs = self._pendingTickNs or time.perf_counter_ns()
+            self._pendingTickNs = 0
             items = list(self._subscribers.items())
         dead = []
         for subKey, ref in items:
@@ -176,6 +180,7 @@ class DwmVsyncPacer(QObject):
     def _OnDwmFailed(self) -> None:
         with self._lock:
             self._pending = False
+            self._pendingTickNs = 0
             items = list(self._subscribers.items())
             self._subscribers.clear()
         for _, ref in items:
@@ -246,7 +251,8 @@ class VsyncTicker(QObject):
         pacer = DwmVsyncPacer.Instance()
         if pacer.Subscribe(self):
             self._usingVsync = True
-            self._lastNs = time.perf_counter_ns()
+            # 首帧置 0，让第一次 VBlank 使用标准单帧周期 1/Hz，避免滚轮触发与 VBlank 相位随机导致的极小首步
+            self._lastNs = 0
         else:
             self._usingVsync = False
             self._clock.start()
@@ -274,10 +280,18 @@ class VsyncTicker(QObject):
     def _OnVsyncTick(self, nowNs: int) -> None:
         if not self._active or not self._usingVsync:
             return
+        period = 1.0 / self._GetRefreshRate()
         if self._lastNs == 0:
-            dt = 1.0 / self._GetRefreshRate()
+            dt = min(self._dtMax, period)
         else:
-            dt = min(self._dtMax, max(0.001, (nowNs - self._lastNs) / 1_000_000_000.0))
+            rawDt = max(0.001, (nowNs - self._lastNs) / 1_000_000_000.0)
+            # 吸收 DwmFlush 线程唤醒 ±0.5ms 系统调度抖动：若接近刷新周期整数倍，锁定为精确周期倍，
+            # 防止 dt 忽大忽小在收尾阶段把 1px 步长撕成 0px/2px 交替颤抖；VRR/自定义源自动透传 rawDt。
+            frames = int(round(rawDt / period))
+            if frames >= 1 and abs(rawDt - frames * period) <= 0.25 * period:
+                dt = min(self._dtMax, frames * period)
+            else:
+                dt = min(self._dtMax, rawDt)
         self._lastNs = nowNs
         self._InvokeCallback(dt)
 

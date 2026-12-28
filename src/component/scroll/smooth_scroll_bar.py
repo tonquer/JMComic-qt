@@ -1,4 +1,5 @@
 import math
+import weakref
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QScrollBar
@@ -30,6 +31,30 @@ class SmoothScrollBar(QScrollBar):
         self.__currentPos = float(self.value())
         self.__endValue = float(self.value())
         self.__value = self.value()
+        self._subOffset = 0.0
+        self._subPixelViewportRef = None
+
+    @property
+    def subOffset(self) -> float:
+        return self._subOffset
+
+    def SetSubPixelViewport(self, viewport) -> None:
+        self._subPixelViewportRef = weakref.ref(viewport) if viewport is not None else None
+        if viewport is None:
+            self._subOffset = 0.0
+
+    def _GetSubPixelViewport(self):
+        return self._subPixelViewportRef() if self._subPixelViewportRef is not None else None
+
+    def _ClearSubOffset(self) -> None:
+        if abs(self._subOffset) > 1e-9:
+            self._subOffset = 0.0
+            vp = self._GetSubPixelViewport()
+            if vp is not None:
+                try:
+                    vp.update()
+                except RuntimeError:
+                    pass
 
     def _GetRefreshRate(self) -> float:
         return GetWidgetRefreshRate(self)
@@ -39,6 +64,7 @@ class SmoothScrollBar(QScrollBar):
 
     def _StopDriver(self):
         self.__ticker.stop()
+        self._ClearSubOffset()
 
     def _Advance(self, dt: float):
         clampedTarget = max(self.minimum(), min(self.maximum(), int(round(self.__endValue))))
@@ -50,29 +76,75 @@ class SmoothScrollBar(QScrollBar):
             self.MoveEvent.emit()
             return
 
+        hz = self.__ticker._GetRefreshRate()
+        vp = self._GetSubPixelViewport()
+        dpr = 1.0
+        useSubPixel = False
+        if vp is not None:
+            try:
+                dpr = float(vp.devicePixelRatioF() or 1.0)
+                useSubPixel = dpr > 1.0 + 1e-6
+            except RuntimeError:
+                vp = None
+
+        if useSubPixel:
+            physStepPerFrame = max(1, int(round(120.0 / hz)))
+            minSpeed = (physStepPerFrame * hz) / dpr
+            snapEps = min(self.SNAP_EPSILON, 0.5 / dpr)
+        else:
+            stepPerFrame = max(1, int(round(120.0 / hz)))
+            minSpeed = stepPerFrame * hz
+            snapEps = self.SNAP_EPSILON
+
         diff = clampedTarget - self.__currentPos
-        if abs(diff) <= self.SNAP_EPSILON:
+        if abs(diff) <= snapEps:
             self.__currentPos = float(clampedTarget)
         else:
             step = diff * (1.0 - math.exp(-self.__smoothingRate * dt))
-            minStep = self.MIN_FINISH_SPEED * dt
+            minStep = minSpeed * dt
             if abs(step) < minStep:
                 step = math.copysign(min(abs(diff), minStep), diff)
             self.__currentPos += step
-            if abs(clampedTarget - self.__currentPos) <= self.SNAP_EPSILON:
+            if abs(clampedTarget - self.__currentPos) <= snapEps:
                 self.__currentPos = float(clampedTarget)
 
-        nextVal = max(self.minimum(), min(self.maximum(), int(math.floor(self.__currentPos + 0.5))))
-        if nextVal != self.value():
-            QScrollBar.setValue(self, nextVal)
-
-        if abs(clampedTarget - self.__currentPos) <= self.SNAP_EPSILON:
+        if abs(clampedTarget - self.__currentPos) <= snapEps:
+            oldSub = self._subOffset
+            self._subOffset = 0.0
             if self.value() != clampedTarget:
                 QScrollBar.setValue(self, clampedTarget)
-            self._StopDriver()
+            if vp is not None and abs(oldSub) > 1e-9:
+                try:
+                    vp.update()
+                except RuntimeError:
+                    pass
+            self.__ticker.stop()
             self.__value = self.value()
             self.__currentPos = float(self.__value)
             self.MoveEvent.emit()
+            return
+
+        if useSubPixel:
+            snapped = math.floor(self.__currentPos * dpr + 0.5) / dpr
+            snapped = max(float(self.minimum()), min(float(self.maximum()), snapped))
+            nextVal = max(self.minimum(), min(self.maximum(), int(math.floor(snapped + 0.5))))
+            newSub = snapped - nextVal
+            if abs(newSub) < 1e-9:
+                newSub = 0.0
+            oldSub = self._subOffset
+            self._subOffset = newSub
+            if nextVal != self.value():
+                QScrollBar.setValue(self, nextVal)
+            if vp is not None and abs(newSub - oldSub) > 1e-9:
+                try:
+                    vp.update()
+                except RuntimeError:
+                    pass
+        else:
+            self._subOffset = 0.0
+            nextVal = max(self.minimum(), min(self.maximum(), int(math.floor(self.__currentPos + 0.5))))
+            if nextVal != self.value():
+                QScrollBar.setValue(self, nextVal)
 
     def setValue(self, value):
         target = max(self.minimum(), min(self.maximum(), int(round(value))))

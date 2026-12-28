@@ -498,6 +498,48 @@ class ComicListScrollSyncTest(unittest.TestCase):
         self.assertEqual(sb.value(), 240)
         self.assertFalse(pacer2.IsAvailable())
 
+    def test_smooth_scroll_bar_120hz_175dpi_tail_steps_exact_physical_pixels(self):
+        _, _, _, lst = self._build_window(item_count=40)
+        sb = lst.vScrollBar
+        vp = lst.viewport()
+
+        # Verify ComicListWidget wired sub-pixel viewport on vScrollBar
+        self.assertIs(sb._GetSubPixelViewport(), vp)
+
+        sb.ResetValue(0)
+        sb._SmoothScrollBar__endValue = 120.0
+        sb._SmoothScrollBar__value = 120
+        sb._SmoothScrollBar__currentPos = 0.0
+
+        dt = 1.0 / 120.0
+        phys_positions = [0]
+        with patch.object(sb, "_GetRefreshRate", return_value=120.0), \
+             patch.object(vp, "devicePixelRatioF", return_value=1.75):
+            for _ in range(120):
+                sb._Advance(dt)
+                eff = sb.value() + sb.subOffset
+                eff_phys = eff * 1.75
+                self.assertAlmostEqual(eff_phys, round(eff_phys), places=5)
+                phys_positions.append(int(round(eff_phys)))
+                if sb.value() == 120 and abs(sb.subOffset) < 1e-9:
+                    break
+
+        self.assertEqual(sb.value(), 120)
+        self.assertEqual(sb.subOffset, 0.0)
+        deltas = [b - a for a, b in zip(phys_positions, phys_positions[1:])]
+        # Zero 0px frozen frames during the entire 120Hz scroll
+        self.assertTrue(all(d >= 1 for d in deltas), f"frozen/reverse frame in deltas={deltas}")
+        # Deceleration tail glides at exact 1 physical pixel per frame
+        self.assertTrue(all(d == 1 for d in deltas[-8:]), f"jittery tail deltas={deltas[-12:]}")
+
+        # Delegate renders cleanly while non-zero subOffset is active
+        sb._subOffset = 1.0 / 1.75 - 1.0
+        canvas = QPixmap(lst.size())
+        lst.render(canvas)
+        self.assertFalse(canvas.isNull())
+        sb.Stop()
+        self.assertEqual(sb.subOffset, 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

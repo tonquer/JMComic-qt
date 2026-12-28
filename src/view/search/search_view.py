@@ -111,9 +111,9 @@ class SearchView(QWidget, Ui_Search, QtTaskBase):
         pass
 
     def SendSearch(self, page):
-        if not config.LoginUserName:
-            QtOwner().ShowError(Str.GetStr(Str.NotLogin))
-            return
+        # if not config.LoginUserName:
+        #     QtOwner().ShowError(Str.GetStr(Str.NotLogin))
+        #     return
         QtOwner().ShowLoading()
         sortList = ["mr", "mv", "mp", "tf"]
         sort = sortList[self.sortCombox.currentIndex()]
