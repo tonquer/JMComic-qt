@@ -124,6 +124,7 @@ class LoginProxyNewWidget(object):
         self.checkResult = None
         self.dohQueryGen = 0
         self.lastDohQueryUrl = ""
+        self.lastDohPreferIpv6 = None
         self.pendingDohHosts = set()
         self.owner.dohLine.editingFinished.connect(self.CheckDohReq)
 
@@ -193,6 +194,7 @@ class LoginProxyNewWidget(object):
         # self.owner.radio_img_7.setEnabled(enabled)
         self.owner.echBox.setEnabled(enabled)
         self.owner.dohBox.setEnabled(enabled)
+        self.owner.dohIpv6Box.setEnabled(enabled)
         self.owner.http3Box.setEnabled(enabled)
         self.owner.dohLine.setEnabled(enabled)
         # self.radioButton_5.setEnabled(enabled)
@@ -211,6 +213,7 @@ class LoginProxyNewWidget(object):
         self.owner.echBox.clicked.connect(
             partial(QtOwner().settingView.CheckButtonEvent, Setting.EnableEch, self.owner.echBox))
         self.owner.dohBox.clicked.connect(self.SwitchDohBox)
+        self.owner.dohIpv6Box.clicked.connect(self.SwitchDohIpv6Box)
         self.owner.http3Box.clicked.connect(
             partial(QtOwner().settingView.CheckButtonEvent, Setting.IsOpenHTTP3, self.owner.http3Box))
         self.owner.ipListEdit.editingFinished.connect(
@@ -300,6 +303,7 @@ class LoginProxyNewWidget(object):
         # self.owner.host_img_domain.setText(Setting.HostImgDomain.value)
         self.owner.echBox.setChecked(bool(Setting.EnableEch.value))
         self.owner.dohBox.setChecked(bool(Setting.EnableDoh.value))
+        self.owner.dohIpv6Box.setChecked(bool(Setting.DohPreferIpv6.value))
         self.owner.dohLine.setText(Setting.DohAddress.value)
         self.owner.http3Box.setChecked(bool(Setting.IsOpenHTTP3.value))
         self.owner.ipListEdit.setText(Setting.PreferCDNList.value)
@@ -323,6 +327,7 @@ class LoginProxyNewWidget(object):
         Setting.ImgTimeOut.SetValue(self.owner.imgTimeout.currentIndex())
         Setting.EnableEch.SetValue(bool(self.owner.echBox.isChecked()))
         Setting.EnableDoh.SetValue(int(self.owner.dohBox.isChecked()))
+        Setting.DohPreferIpv6.SetValue(int(self.owner.dohIpv6Box.isChecked()))
         Setting.DohAddress.SetValue((self.owner.dohLine.text()))
         Setting.IsOpenHTTP3.SetValue(bool(self.owner.http3Box.isChecked()))
         # Setting.DohAddress.SetValue(self.dohEdit.text())
@@ -357,6 +362,15 @@ class LoginProxyNewWidget(object):
             self.pendingDohHosts.clear()
             self.UpdateRouteDohText()
 
+    def SwitchDohIpv6Box(self):
+        QtOwner().settingView.CheckButtonEvent(Setting.DohPreferIpv6, self.owner.dohIpv6Box)
+        QtOwner().dohIpDict = {}
+        self.dohQueryGen += 1
+        self.pendingDohHosts.clear()
+        self.UpdateRouteDohText()
+        if Setting.EnableDoh.value:
+            self.InitDohDns(force=True, dohAddress=self.owner.dohLine.text().strip())
+
     def RefreshRouteBaseTexts(self):
         self.apiRouteBaseText = {}
         self.imgRouteBaseText = {}
@@ -381,6 +395,14 @@ class LoginProxyNewWidget(object):
             url = GlobalConfig.GetApiUrl2(index) if isApi else GlobalConfig.GetImgUrl2(index)
         return ToolUtil.GetUrlHost(url)
 
+    @staticmethod
+    def _FormatRouteIpSummary(ips):
+        if not ips:
+            return ""
+        if len(ips) > 1 and any(":" in ip for ip in ips):
+            return f"{ips[0]} +{len(ips) - 1}"
+        return ", ".join(ips)
+
     def UpdateRouteDohText(self):
         enableDoh = bool(Setting.EnableDoh.value)
         dohIpDict = QtOwner().dohIpDict
@@ -394,8 +416,9 @@ class LoginProxyNewWidget(object):
                 ips = dohIpDict.get(host) if (enableDoh and host) else None
                 if ips:
                     ipText = ", ".join(ips)
-                    apiBtn.setText(f"{baseText} ({ipText})")
-                    apiBtn.setToolTip(f"{host}: {ipText}")
+                    summaryText = self._FormatRouteIpSummary(ips)
+                    apiBtn.setText(f"{baseText} ({summaryText})")
+                    apiBtn.setToolTip(f"{host}: {ipText}" if host else ipText)
                 else:
                     apiBtn.setText(baseText)
                     apiBtn.setToolTip("")
@@ -407,8 +430,9 @@ class LoginProxyNewWidget(object):
                 ips = dohIpDict.get(host) if (enableDoh and host) else None
                 if ips:
                     ipText = ", ".join(ips)
-                    imgBtn.setText(f"{baseText} ({ipText})")
-                    imgBtn.setToolTip(f"{host}: {ipText}")
+                    summaryText = self._FormatRouteIpSummary(ips)
+                    imgBtn.setText(f"{baseText} ({summaryText})")
+                    imgBtn.setToolTip(f"{host}: {ipText}" if host else ipText)
                 else:
                     imgBtn.setText(baseText)
                     imgBtn.setToolTip("")
@@ -457,12 +481,15 @@ class LoginProxyNewWidget(object):
         if not dohList:
             return
         curDoh = dohList[0]
+        preferIpv6 = bool(Setting.DohPreferIpv6.value)
         dohChanged = bool(self.lastDohQueryUrl and curDoh != self.lastDohQueryUrl)
-        if dohChanged:
+        preferChanged = self.lastDohPreferIpv6 is not None and preferIpv6 != self.lastDohPreferIpv6
+        if dohChanged or preferChanged:
             QtOwner().dohIpDict = {}
             self.UpdateRouteDohText()
             force = True
         self.lastDohQueryUrl = curDoh
+        self.lastDohPreferIpv6 = preferIpv6
 
         domains = self.GetDohDomains()
         if force:
@@ -478,10 +505,10 @@ class LoginProxyNewWidget(object):
             return
 
         gen = self.dohQueryGen
-        Log.Info(f"start doh dns query, gen:{gen}, doh:{curDoh}, count:{len(targetDomains)}")
+        Log.Info(f"start doh dns query, gen:{gen}, doh:{curDoh}, preferIpv6:{preferIpv6}, count:{len(targetDomains)}")
         for host in targetDomains:
             self.pendingDohHosts.add(host)
-            request = req.DnsOverHttpsReq(host, dohList)
+            request = req.DnsOverHttpsReq(host, dohList, preferIpv6=preferIpv6)
             self.owner.AddHttpTask(request, self.InitDohDnsBack, backParam=(gen, host))
 
     def InitDohDnsBack(self, raw, backParam):
@@ -490,21 +517,23 @@ class LoginProxyNewWidget(object):
             return
         self.pendingDohHosts.discard(host)
         st = raw.get("st")
+        recordType = raw.get("recordType", "A")
         if st == Str.Ok:
-            ips = req.DnsOverHttpsReq.ParseAnswerIps(raw.get("Answer"))
+            ips = req.DnsOverHttpsReq.ParseAnswerIps(raw.get("Answer"), recordType)
             if ips:
                 QtOwner().dohIpDict[host] = ips[:self.maxSelectIp]
                 self.UpdateRouteDohText()
-                Log.Info(f"update doh ip, host:{host}, ips:{ips}")
+                Log.Info(f"update doh ip, host:{host}, type:{recordType}, ips:{ips}")
                 return
-        Log.Warn(f"doh dns query fail, host:{host}, st:{st}")
+        Log.Warn(f"doh dns query fail, host:{host}, type:{recordType}, st:{st}")
 
     def CheckDohReq(self):
         self.checkResult = None
         self.checkDohUrl = self.owner.dohLine.text().strip()
         self.SetDohIcon()
         url = GlobalConfig().Url2List.value[0]
-        request = req.DnsOverHttpsReq(url, self.checkDohUrl)
+        preferIpv6 = bool(Setting.DohPreferIpv6.value)
+        request = req.DnsOverHttpsReq(url, self.checkDohUrl, preferIpv6=preferIpv6)
         self.owner.AddHttpTask(request, self.CheckDohBack, self.checkDohUrl)
         if Setting.EnableDoh.value:
             self.InitDohDns(force=(self.checkDohUrl != self.lastDohQueryUrl), dohAddress=self.checkDohUrl)
@@ -512,10 +541,11 @@ class LoginProxyNewWidget(object):
     def CheckDohBack(self, raw, url):
         data = raw["data"]
         st = raw["st"]
-        Log.Info(f"check_doh, {url}, st:{st}, data:{data}")
+        recordType = raw.get("recordType", "A")
+        Log.Info(f"check_doh, {url}, type:{recordType}, st:{st}, data:{data}")
         if url != self.checkDohUrl:
             return
-        if st == Str.Ok and raw.get("Answer"):
+        if st == Str.Ok and req.DnsOverHttpsReq.ParseAnswerIps(raw.get("Answer"), recordType):
             self.checkResult = True
         else:
             self.checkResult = False

@@ -31,7 +31,7 @@ class ShowCloseDialog(BaseMaskDialog, Ui_Exit):
         self.verticalLayout_2.setContentsMargins(0, 4, 0, 4)
         self.verticalLayout_2.setSpacing(10)
 
-        self.titleLabel = QLabel("要离开哔咔了吗？", self.widget)
+        self.titleLabel = QLabel("要离开禁漫了吗？", self.widget)
         self.titleLabel.setObjectName("exitDialogTitle")
         self.subtitleLabel = QLabel("请选择关闭主窗口时的操作", self.widget)
         self.subtitleLabel.setObjectName("exitDialogSubtitle")

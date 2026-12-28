@@ -6,6 +6,7 @@ from PySide6.QtGui import QIcon, QMouseEvent, QGuiApplication, QFont, QImageRead
 from PySide6.QtWidgets import QButtonGroup, QToolButton, QLabel
 
 from component.dialog.loading_dialog import LoadingDialog
+from component.dialog.show_close_dialog import ShowCloseDialog
 from component.label.gif_label import GifLabel
 from component.label.msg_label import MsgLabel
 from component.system_tray_icon.my_system_tray_icon import MySystemTrayIcon
@@ -443,18 +444,18 @@ class MainView(Main, QtTaskBase):
             return
 
         if not self.isHidden():
+            if not Setting.IsNotShowCloseTip.value and QtOwner().closeType == 1:
+                log = ShowCloseDialog(QtOwner().owner)
+                log.LoadSetting()
+                log.show()
+                a0.ignore()
+                return
             if Setting.ShowCloseType.value == 1 and QtOwner().closeType == 1:
                 QtOwner().app.setQuitOnLastWindowClosed(False)
                 self.myTrayIcon.show()
                 self.hide()
                 a0.ignore()
                 return
-            # if not Setting.IsNotShowCloseTip.value and QtOwner().closeType == 1:
-                # log = ShowCloseDialog(QtOwner().owner)
-                # log.show()
-                # log.LoadSetting()
-                # a0.ignore()
-                # return
 
             # if  Setting.ShowCloseType.value == 2:
             #     self.myTrayIcon.show()
