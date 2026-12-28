@@ -1,3 +1,4 @@
+from collections import deque
 import ctypes
 import sys
 import threading
@@ -28,8 +29,12 @@ def GetWidgetRefreshRate(widget=None) -> float:
     """Return the monitor refresh rate (clamped to [60, 480] Hz) for widget or primary screen."""
     rate = 0.0
     try:
-        win = widget.window() if widget is not None and hasattr(widget, "window") else None
-        if win is not None:
+        win = (
+            widget.window()
+            if _IsSubscriberAlive(widget) and hasattr(widget, "window")
+            else None
+        )
+        if _IsSubscriberAlive(win):
             handle = win.windowHandle()
             if handle is not None and handle.screen() is not None:
                 rate = float(handle.screen().refreshRate())
@@ -60,6 +65,7 @@ class DwmVsyncPacer(QObject):
     vsyncTick = Signal()
     dwmFailed = Signal()
 
+    _ERROR_LOG_INTERVAL_NS = 5_000_000_000
     _instance = None
 
     @classmethod
@@ -72,6 +78,7 @@ class DwmVsyncPacer(QObject):
         super().__init__()
         self._lock = threading.Lock()
         self._subscribers = {}  # id(sub) -> weakref.ref(sub)
+        self._errorLogState = {}  # id(sub) -> [errType, lastLogNs, suppressedCount]
         self._activeEvent = threading.Event()
         self._stop = False
         self._pending = False
@@ -132,6 +139,7 @@ class DwmVsyncPacer(QObject):
     def _OnSubscriberGone(self, subKey: int) -> None:
         with self._lock:
             self._subscribers.pop(subKey, None)
+            self._errorLogState.pop(subKey, None)
             if not self._subscribers:
                 self._activeEvent.clear()
 
@@ -139,6 +147,7 @@ class DwmVsyncPacer(QObject):
         subKey = id(subscriber)
         with self._lock:
             self._subscribers.pop(subKey, None)
+            self._errorLogState.pop(subKey, None)
             if not self._subscribers:
                 self._activeEvent.clear()
 
@@ -147,6 +156,7 @@ class DwmVsyncPacer(QObject):
         self._available = False
         with self._lock:
             self._subscribers.clear()
+            self._errorLogState.clear()
         self._activeEvent.set()
 
     def _Loop(self) -> None:
@@ -189,6 +199,59 @@ class DwmVsyncPacer(QObject):
                 self.dwmFailed.emit()
                 break
 
+    def _LogSubscriberError(self, subKey: int, err: Exception, nowNs: int) -> None:
+        errType = type(err)
+        shouldLog = False
+        suppressedToReport = 0
+        prevErrName = ""
+        with self._lock:
+            state = self._errorLogState.get(subKey)
+            if state is None:
+                self._errorLogState[subKey] = [errType, nowNs, 0]
+                shouldLog = True
+            elif state[0] is not errType:
+                suppressedToReport = state[2]
+                prevErrName = state[0].__name__
+                self._errorLogState[subKey] = [errType, nowNs, 0]
+                shouldLog = True
+            elif (nowNs - state[1]) >= self._ERROR_LOG_INTERVAL_NS:
+                suppressedToReport = state[2]
+                prevErrName = state[0].__name__
+                state[1] = nowNs
+                state[2] = 0
+                shouldLog = True
+            else:
+                state[2] += 1
+        if shouldLog:
+            try:
+                from tools.log import Log
+                if suppressedToReport > 0:
+                    Log.Warn(
+                        f"DwmVsyncPacer suppressed {suppressedToReport} repeated "
+                        f"{prevErrName} callback error(s)"
+                    )
+                Log.Error(err)
+            except Exception:
+                pass
+
+    def _ClearSubscriberError(self, subKey: int) -> None:
+        suppressedToReport = 0
+        prevErrName = ""
+        with self._lock:
+            state = self._errorLogState.pop(subKey, None)
+            if state is not None and state[2] > 0:
+                suppressedToReport = state[2]
+                prevErrName = state[0].__name__
+        if suppressedToReport > 0:
+            try:
+                from tools.log import Log
+                Log.Warn(
+                    f"DwmVsyncPacer subscriber recovered after suppressing "
+                    f"{suppressedToReport} repeated {prevErrName} callback error(s)"
+                )
+            except Exception:
+                pass
+
     def _DispatchTick(self) -> None:
         with self._lock:
             self._pending = False
@@ -209,15 +272,15 @@ class DwmVsyncPacer(QObject):
                 if not _IsSubscriberAlive(sub):
                     dead.append(subKey)
                 else:
-                    try:
-                        from tools.log import Log
-                        Log.Error(err)
-                    except Exception:
-                        pass
+                    self._LogSubscriberError(subKey, err, nowNs)
+            else:
+                if subKey in self._errorLogState:
+                    self._ClearSubscriberError(subKey)
         if dead:
             with self._lock:
                 for subKey in dead:
                     self._subscribers.pop(subKey, None)
+                    self._errorLogState.pop(subKey, None)
                 if not self._subscribers:
                     self._activeEvent.clear()
 
@@ -228,6 +291,7 @@ class DwmVsyncPacer(QObject):
             self._coalescedTicks = 0
             items = list(self._subscribers.items())
             self._subscribers.clear()
+            self._errorLogState.clear()
         for _, ref in items:
             sub = ref()
             if not _IsSubscriberAlive(sub):
@@ -265,6 +329,7 @@ class VsyncTicker(QObject):
         self._mismatchStreak = 0
         self._mismatchSign = 0
         self._matchStreak = 0
+        self._errWindow = deque(maxlen=16)
 
         self._timer = QTimer(self)
         self._timer.setTimerType(Qt.TimerType.PreciseTimer)
@@ -306,6 +371,22 @@ class VsyncTicker(QObject):
         self._mismatchStreak = 0
         self._mismatchSign = 0
         self._matchStreak = 0
+        self._errWindow.clear()
+
+    def _BleedResidual(self, period: float) -> float:
+        if self._snapResidual == 0.0:
+            return 0.0
+        maxBleed = 0.05 * period
+        if abs(self._snapResidual) <= maxBleed:
+            bleed = self._snapResidual
+            self._snapResidual = 0.0
+        elif self._snapResidual > 0.0:
+            bleed = maxBleed
+            self._snapResidual -= maxBleed
+        else:
+            bleed = -maxBleed
+            self._snapResidual += maxBleed
+        return bleed
 
     def start(self) -> None:
         if self._active:
@@ -373,18 +454,29 @@ class VsyncTicker(QObject):
             self._mismatchStreak = 0
             self._mismatchSign = 0
             self._matchStreak = 0
+            self._errWindow.clear()
             self._InvokeCallback(self._dtMax)
             return
 
         nearestFrames = max(1, int(round(rawDt / period)))
         rawErr = rawDt - nearestFrames * period
+        self._errWindow.append((rawErr, nearestFrames))
+        winCount = len(self._errWindow)
+        winFrames = sum(f for _, f in self._errWindow)
+        winErr = sum(e for e, _ in self._errWindow)
+        meanBiasRatio = abs(winErr / winFrames) / period if winFrames > 0 else 0.0
 
         if self._snapUnlocked:
-            dt = min(self._dtMax, max(0.001, rawDt + self._snapResidual))
-            self._snapResidual = 0.0
+            bleed = self._BleedResidual(period)
+            dt = min(self._dtMax, max(0.001, rawDt + bleed))
             if abs(rawErr) <= 0.08 * period:
                 self._matchStreak += 1
-                if self._matchStreak >= 6:
+                if (
+                    self._matchStreak >= 12
+                    and winCount >= 12
+                    and meanBiasRatio <= 0.008
+                    and abs(self._snapResidual) <= 1e-9
+                ):
                     self._snapUnlocked = False
                     self._mismatchStreak = 0
                     self._mismatchSign = 0
@@ -396,7 +488,8 @@ class VsyncTicker(QObject):
 
         # 吸收 DwmFlush 线程唤醒 ±0.5ms 系统调度抖动并保留余差：
         # 零均值抖动下锁定精确刷新周期倍，防止收尾阶段 1px 步长撕成 0/2px 颤抖；
-        # 若出现持续单向失配（混刷多屏 / VRR / 刷新率漂移），释放余差并退出吸附，确保长期速度与单调时钟一致。
+        # 若出现持续单向失配（混刷多屏 / VRR / 小幅刷新率偏差），通过滑窗均值偏差
+        # 识别并退出吸附，同时限速释放余差，避免单帧集中补偿造成周期性顿挫。
         effectiveDt = rawDt + self._snapResidual
         frames = int(round(effectiveDt / period))
         effErr = effectiveDt - frames * period
@@ -412,7 +505,18 @@ class VsyncTicker(QObject):
             self._mismatchStreak = 0
             self._mismatchSign = 0
 
-        if frames >= 1 and abs(effErr) <= 0.25 * period and self._mismatchStreak < 3:
+        sustainedMismatch = (
+            winCount >= 8
+            and meanBiasRatio > 0.016
+            and abs(winErr) >= max(0.20 * period, 0.0012)
+        )
+
+        if sustainedMismatch:
+            self._snapUnlocked = True
+            self._matchStreak = 0
+            bleed = self._BleedResidual(period)
+            dt = min(self._dtMax, max(0.001, rawDt + bleed))
+        elif frames >= 1 and abs(effErr) <= 0.25 * period and self._mismatchStreak < 3:
             snapped = frames * period
             if snapped > self._dtMax:
                 dt = self._dtMax
@@ -420,12 +524,18 @@ class VsyncTicker(QObject):
             else:
                 dt = snapped
                 self._snapResidual = effErr
+        elif abs(rawErr) <= 0.25 * period and self._mismatchStreak < 2:
+            bleed = self._BleedResidual(period)
+            dt = min(self._dtMax, max(0.001, rawDt + bleed))
         else:
-            dt = min(self._dtMax, max(0.001, effectiveDt))
-            self._snapResidual = 0.0
             if self._mismatchStreak >= 2:
                 self._snapUnlocked = True
                 self._matchStreak = 0
+                bleed = self._BleedResidual(period)
+                dt = min(self._dtMax, max(0.001, rawDt + bleed))
+            else:
+                dt = min(self._dtMax, max(0.001, effectiveDt))
+                self._snapResidual = 0.0
 
         self._InvokeCallback(dt)
 

@@ -3135,10 +3135,8 @@ class ReadNewGraphics(QGraphicsView):
         )
 
     def _visible_spin_items(self, vis=None):
-        if not self._items:
+        if not self._items or not self.isVisible():
             return []
-        if not self.isVisible():
-            return [it for it in self._items if self._item_needs_spin(it)]
         if ReadMode.isScroll(self._mode):
             indices = self.visible_indices() if vis is None else vis
             return [
@@ -3572,7 +3570,14 @@ class ReadNewGraphics(QGraphicsView):
         else:
             # 横排模式：竖滚轮和触控板横向手势都映射到阅读方向
             d = ad.y() if abs(ad.y()) >= abs(ad.x()) else -ad.x()
+        phase = ev.phase() if hasattr(ev, "phase") else Qt.ScrollPhase.NoScrollPhase
         if d == 0 and px == 0:
+            if phase == Qt.ScrollPhase.ScrollEnd and ReadMode.isScroll(self._mode):
+                if (hasattr(self._scroller, "end_pixel_scroll")
+                        and getattr(self._scroller, "_pixel_pos", None) is not None):
+                    self._scroller.end_pixel_scroll()
+                self._edge_px_accum = 0.0
+                ev.accept()
             return
         # Ctrl+滚轮：缩放（以光标为锚点），优先于滚动/翻页
         if ev.modifiers() & Qt.ControlModifier:
@@ -3616,7 +3621,7 @@ class ReadNewGraphics(QGraphicsView):
             if px != 0:
                 if hasattr(self._scroller, "scroll_pixel"):
                     self._scroller.scroll_pixel(-float(px))
-                    if hasattr(ev, "phase") and ev.phase() == Qt.ScrollPhase.ScrollEnd:
+                    if phase == Qt.ScrollPhase.ScrollEnd:
                         self._scroller.end_pixel_scroll()
                 else:
                     self._scroller.stop()
@@ -3646,6 +3651,8 @@ class ReadNewGraphics(QGraphicsView):
             else:
                 self._edge_px_accum = 0.0
                 self._note_edge_scroll(forward, at_start, at_end)
+        if phase == Qt.ScrollPhase.ScrollEnd:
+            self._edge_px_accum = 0.0
         ev.accept()
 
     def keyPressEvent(self, ev):

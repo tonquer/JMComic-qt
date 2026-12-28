@@ -1,5 +1,7 @@
 import os
+import random
 import sys
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -12,7 +14,7 @@ SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from PySide6.QtCore import QElapsedTimer, QEventLoop, QObject, QPoint, QPointF, QRectF, QSizeF, QTimer, Qt, Signal
+from PySide6.QtCore import QElapsedTimer, QEvent, QEventLoop, QObject, QPoint, QPointF, QRectF, QSizeF, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication
 
@@ -31,6 +33,47 @@ def _wait(ms: int):
     loop = QEventLoop()
     QTimer.singleShot(ms, loop.quit)
     loop.exec()
+
+
+def _cleanup_reader_view(view):
+    try:
+        view._scroller.stop()
+    except Exception:
+        pass
+    for attr in (
+        "_spin_timer",
+        "_sw_anim",
+        "_sw_kinetic",
+        "_page_anim",
+        "_decode_refresh",
+        "_anim_refetch",
+        "_page_auto_timer",
+    ):
+        obj = getattr(view, attr, None)
+        if obj is not None and hasattr(obj, "stop"):
+            try:
+                obj.stop()
+            except Exception:
+                pass
+    try:
+        view._scene.removeEventFilter(view)
+    except Exception:
+        pass
+    try:
+        view._scene.clear()
+    except Exception:
+        pass
+    try:
+        view._items = []
+    except Exception:
+        pass
+    try:
+        view.close()
+        view.deleteLater()
+    except Exception:
+        pass
+    QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    QApplication.processEvents()
 
 
 class _FakeStripView(QObject):
@@ -713,14 +756,69 @@ class ReadScrollerVsyncTests(unittest.TestCase):
             t2._OnVsyncTick(base + 11 * step)
             self.assertEqual(len(dts2), 1)
 
+    def test_dwm_pacer_loop_coalesces_vblanks_with_latest_timestamp(self):
+        from component.scroll.vsync_pacer import VsyncTicker
+
+        pacer = DwmVsyncPacer()
+        self.addCleanup(pacer.Shutdown)
+
+        # Disconnect queued Qt signal so _pending stays True until we call _DispatchTick()
+        pacer.vsyncTick.disconnect(pacer._DispatchTick)
+        emits = []
+        pacer.vsyncTick.connect(lambda: emits.append(True), Qt.ConnectionType.DirectConnection)
+
+        flushed3 = threading.Event()
+        release_end = threading.Event()
+        fake_times = iter([
+            2_000_000_000,
+            2_000_000_000 + 8_333_333,
+            2_000_000_000 + 16_666_667,
+            2_000_000_000 + 25_000_000,
+        ])
+
+        class _StepDwm:
+            def __init__(self):
+                self.calls = 0
+
+            def DwmFlush(self):
+                self.calls += 1
+                if self.calls <= 3:
+                    return 0
+                flushed3.set()
+                release_end.wait(timeout=2.0)
+                return 0
+
+        pacer._dwm = _StepDwm()
+        pacer._available = True
+
+        received_ns = []
+        t = VsyncTicker(lambda _dt: None)
+        t._OnVsyncTick = lambda ns: received_ns.append(ns)
+
+        with patch("component.scroll.vsync_pacer.time.perf_counter_ns", side_effect=lambda: next(fake_times, 2_033_333_333)):
+            self.assertTrue(pacer.Subscribe(t))
+            self.assertTrue(flushed3.wait(timeout=2.0))
+            # 3 VBlanks arrived before GUI dispatched: only 1 signal emitted, 2 coalesced
+            self.assertEqual(len(emits), 1)
+            pacer._DispatchTick()
+            self.assertEqual(pacer._lastCoalescedTicks, 2)
+            self.assertEqual(received_ns, [2_000_000_000 + 16_666_667])
+            pacer.Shutdown()
+            release_end.set()
+            if pacer._thread is not None:
+                pacer._thread.join(timeout=2.0)
+
     def test_vsync_ticker_residual_snapping_and_mismatch_unlock(self):
         from component.scroll.vsync_pacer import VsyncTicker
 
-        for nominal_hz, interval_ms, expected_ms in (
-            (120.0, 10.00, 1000.0),
-            (120.0, 10.50, 1050.0),
-            (144.0, 1000.0 / 120.0, 100000.0 / 120.0),
-            (120.0, 9.20, 920.0),
+        for nominal_hz, interval_ms, count, expected_ms in (
+            (120.0, 10.00, 100, 1000.0),
+            (120.0, 10.50, 100, 1050.0),
+            (144.0, 1000.0 / 120.0, 100, 100000.0 / 120.0),
+            (120.0, 9.20, 100, 920.0),
+            (165.0, 6.25, 160, 1000.0),
+            (144.0, 1000.0 / 140.0, 140, 1000.0),
+            (240.0, 1000.0 / 235.0, 235, 1000.0),
         ):
             dts = []
             ticker = VsyncTicker(dts.append)
@@ -729,7 +827,7 @@ class ReadScrollerVsyncTests(unittest.TestCase):
             base = 10_000_000_000
             ticker._lastNs = base
             with patch.object(ticker, "_GetRefreshRate", return_value=nominal_hz):
-                for i in range(1, 101):
+                for i in range(1, count + 1):
                     ticker._OnVsyncTick(base + int(round(i * interval_ms * 1_000_000)))
             total_ms = sum(dts) * 1000.0
             self.assertAlmostEqual(
@@ -738,6 +836,59 @@ class ReadScrollerVsyncTests(unittest.TestCase):
                 delta=1.0,
                 msg=f"hz={nominal_hz} interval={interval_ms}: got {total_ms}ms vs {expected_ms}ms",
             )
+            # After convergence, per-frame dt must match input interval without periodic sawtooth jumps
+            steady_ms = [dt * 1000.0 for dt in dts[25:]]
+            self.assertLess(
+                max(steady_ms) - min(steady_ms),
+                0.05,
+                msg=f"hz={nominal_hz} interval={interval_ms}: periodic dt jitter {min(steady_ms):.3f}..{max(steady_ms):.3f}ms",
+            )
+            self.assertTrue(ticker._snapUnlocked)
+
+        # 165Hz nominal vs 160Hz actual at 800 px/s must settle to uniform 5px/frame without 4/6px stutter
+        dts_165 = []
+        t165 = VsyncTicker(dts_165.append)
+        t165._active = True
+        t165._usingVsync = True
+        base = 20_000_000_000
+        t165._lastNs = base
+        with patch.object(t165, "_GetRefreshRate", return_value=165.0):
+            for i in range(1, 161):
+                t165._OnVsyncTick(base + int(round(i * 6.25 * 1_000_000)))
+            pos = 0.0
+            prev_px = 0
+            px_steps = []
+            for dt in dts_165:
+                pos += 800.0 * dt
+                cur_px = int(round(pos))
+                px_steps.append(cur_px - prev_px)
+                prev_px = cur_px
+            self.assertTrue(all(s == 5 for s in px_steps[20:]), f"stuttery steady steps={px_steps[15:40]}")
+
+            # Returning to matching 165Hz cadence cleanly re-locks snapping
+            last_t = base + int(round(160 * 6.25 * 1_000_000))
+            period_ns = 1_000_000_000.0 / 165.0
+            for j in range(1, 20):
+                t165._OnVsyncTick(last_t + int(round(j * period_ns)))
+            self.assertFalse(t165._snapUnlocked)
+
+        # Fixed refresh rate with random zero-mean wakeup jitter must stay locked without false unlock
+        rng = random.Random(42)
+        for hz, jitter_ms in ((120.0, 0.6), (240.0, 0.5)):
+            dts_jit = []
+            t_jit = VsyncTicker(dts_jit.append)
+            t_jit._active = True
+            t_jit._usingVsync = True
+            base_ns = 30_000_000_000
+            t_jit._lastNs = base_ns
+            period_s = 1.0 / hz
+            with patch.object(t_jit, "_GetRefreshRate", return_value=hz):
+                for i in range(1, 121):
+                    jit_ns = int(round(rng.uniform(-jitter_ms, jitter_ms) * 1_000_000))
+                    t_jit._OnVsyncTick(base_ns + int(round(i * period_s * 1_000_000_000)) + jit_ns)
+            self.assertFalse(t_jit._snapUnlocked, f"false unlock at {hz}Hz under +-{jitter_ms}ms jitter")
+            for dt in dts_jit:
+                self.assertAlmostEqual(dt, period_s, places=6)
 
     def test_dwm_pacer_isolates_callback_exceptions_and_updates_timer_interval(self):
         from component.scroll.vsync_pacer import VsyncTicker
@@ -767,30 +918,57 @@ class ReadScrollerVsyncTests(unittest.TestCase):
         base = 5_000_000_000
         step = 8_333_333
         logged_errors = []
+        logged_warns = []
         with patch.object(t1, "_GetRefreshRate", return_value=120.0), \
              patch.object(t2, "_GetRefreshRate", return_value=120.0), \
-             patch("tools.log.Log.Error", side_effect=logged_errors.append):
+             patch("tools.log.Log.Error", side_effect=logged_errors.append), \
+             patch("tools.log.Log.Warn", side_effect=logged_warns.append):
             pacer._pending = True
             pacer._pendingTickNs = base
             pacer._DispatchTick()
             self.assertEqual(len(second_calls), 1)
             self.assertIn(id(t1), pacer._subscribers)
 
+            # Repeated identical errors within throttle window are suppressed while t2 keeps running
+            for k in range(1, 10):
+                pacer._pending = True
+                pacer._pendingTickNs = base + k * step
+                pacer._DispatchTick()
+            self.assertEqual(len(second_calls), 10)
+            self.assertEqual(len(logged_errors), 1)
+
+            # Different exception type logs immediately and reports previously suppressed count
             fail_mode["kind"] = "value"
             pacer._pending = True
-            pacer._pendingTickNs = base + step
+            pacer._pendingTickNs = base + 10 * step
             pacer._DispatchTick()
-            self.assertEqual(len(second_calls), 2)
+            self.assertEqual(len(second_calls), 11)
             self.assertIn(id(t1), pacer._subscribers)
+            self.assertEqual(len(logged_errors), 2)
+            self.assertEqual(len(logged_warns), 1)
+            self.assertIn("9", logged_warns[0])
+
+            # Same ValueError repeated within window is suppressed, then logs again after >= 5s
+            pacer._pending = True
+            pacer._pendingTickNs = base + 11 * step
+            pacer._DispatchTick()
+            self.assertEqual(len(logged_errors), 2)
+
+            pacer._pending = True
+            pacer._pendingTickNs = base + 10 * step + DwmVsyncPacer._ERROR_LOG_INTERVAL_NS
+            pacer._DispatchTick()
+            self.assertEqual(len(logged_errors), 3)
+            self.assertEqual(len(logged_warns), 2)
 
             # Live subscriber recovers once error stops
             fail_mode["kind"] = None
             pacer._pending = True
-            pacer._pendingTickNs = base + 2 * step
+            pacer._pendingTickNs = base + 11 * step + DwmVsyncPacer._ERROR_LOG_INTERVAL_NS
             pacer._DispatchTick()
-            self.assertEqual(len(first_calls), 3)
-            self.assertEqual(len(second_calls), 3)
-        self.assertEqual(len(logged_errors), 2)
+            self.assertEqual(len(first_calls), 14)
+            self.assertEqual(len(second_calls), 14)
+            self.assertNotIn(id(t1), pacer._errorLogState)
+        self.assertEqual(len(logged_errors), 3)
 
         # Fallback timer adapts interval dynamically when screen refresh rate changes
         hz_box = {"hz": 60.0}
@@ -904,7 +1082,7 @@ class ReadScrollerVsyncTests(unittest.TestCase):
 
     def _make_standalone_reader_view(self, item_count=8, w=600, h=420):
         view = ReadNewGraphics()
-        self.addCleanup(view.close)
+        self.addCleanup(_cleanup_reader_view, view)
         view._download_around_current = lambda: None
         view._waifu2x_around_current = lambda: None
         view._decode_visible = lambda vis=None: None
@@ -999,7 +1177,95 @@ class ReadScrollerVsyncTests(unittest.TestCase):
         self.assertTrue(view._spin_timer.isActive())
         view._on_spin(1.0 / 120.0)
         self.assertTrue(view._spin_timer.isActive())
+
+        # Hiding the reader stops the spinner and prevents new downloads from restarting it
+        view.hide()
+        self.assertFalse(view._spin_timer.isActive())
+        view._items[5]._reply = object()
+        view._items[5]._progress = None
+        view._sync_spin_timer()
+        self.assertFalse(view._spin_timer.isActive())
+        _wait(60)
+        self.assertFalse(view._spin_timer.isActive())
+
+        # Re-showing the reader restores spinner for visible active downloading item
+        view.show()
+        self.assertTrue(view._spin_timer.isActive())
         view._spin_timer.stop()
+
+    def test_wheel_event_scroll_end_clears_pixel_gesture_with_zero_and_nonzero_delta(self):
+        class _FakePhaseWheelEv:
+            def __init__(self, py=0, phase=Qt.ScrollPhase.NoScrollPhase):
+                self._pd = QPoint(0, py)
+                self._ad = QPoint(0, 0)
+                self._phase = phase
+                self.accepted = False
+
+            def pixelDelta(self):
+                return self._pd
+
+            def angleDelta(self):
+                return self._ad
+
+            def phase(self):
+                return self._phase
+
+            def modifiers(self):
+                return Qt.NoModifier
+
+            def position(self):
+                return QPointF(10, 10)
+
+            def accept(self):
+                self.accepted = True
+
+        class _DummyTool:
+            def CloseScrollAndTurn(self):
+                pass
+
+        fake_view = _FakeStripView()
+        scroller = ReadNewScroller(fake_view)
+
+        view = ReadNewGraphics.__new__(ReadNewGraphics)
+        view._mode = ReadMode.UpDown
+        view._scroller = scroller
+        view._page_dragging = False
+        view._edge_px_accum = 0.0
+        view._edge_px_clock = QElapsedTimer()
+        view._edge_scroll_trigger = 3
+        view._edge_start = 0
+        view._edge_end = 0
+        view._release_initial_hold = lambda: None
+        view._at_content_start = lambda: False
+        view._at_content_end = lambda: False
+        view._note_edge_scroll = lambda *a, **k: None
+        view._reset_edge_counts = lambda: None
+
+        with patch.object(ReadNewGraphics, "qtTool", _DummyTool()):
+            # 1) Active pixel gesture finalized by zero-delta ScrollEnd
+            ev_move = _FakePhaseWheelEv(py=-15, phase=Qt.ScrollPhase.ScrollUpdate)
+            ReadNewGraphics.wheelEvent(view, ev_move)
+            self.assertIsNotNone(scroller._pixel_pos)
+            self.assertAlmostEqual(fake_view._scroll_min_s(), 15.0, places=4)
+            snap_before = fake_view.snap_calls
+
+            ev_end_zero = _FakePhaseWheelEv(py=0, phase=Qt.ScrollPhase.ScrollEnd)
+            ReadNewGraphics.wheelEvent(view, ev_end_zero)
+            self.assertTrue(ev_end_zero.accepted)
+            self.assertIsNone(scroller._pixel_pos)
+            self.assertEqual(fake_view.snap_calls, snap_before + 1)
+
+            # 2) Non-zero ScrollEnd applies final displacement first, then clears gesture state
+            ev_move2 = _FakePhaseWheelEv(py=-10, phase=Qt.ScrollPhase.ScrollUpdate)
+            ReadNewGraphics.wheelEvent(view, ev_move2)
+            self.assertAlmostEqual(fake_view._scroll_min_s(), 25.0, places=4)
+
+            ev_end_nonzero = _FakePhaseWheelEv(py=-5, phase=Qt.ScrollPhase.ScrollEnd)
+            ReadNewGraphics.wheelEvent(view, ev_end_nonzero)
+            self.assertTrue(ev_end_nonzero.accepted)
+            self.assertAlmostEqual(fake_view._scroll_min_s(), 30.0, places=4)
+            self.assertIsNone(scroller._pixel_pos)
+        scroller.stop()
 
 
 if __name__ == "__main__":

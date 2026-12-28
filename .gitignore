@@ -14,6 +14,7 @@ src/ssl-data
 src/images_rc.py
 .idea
 .Python
+doc/
 build/
 develop-eggs/
 dist/

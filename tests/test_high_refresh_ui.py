@@ -11,7 +11,7 @@ SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from PySide6.QtCore import QEventLoop, QPoint, QPointF, QTimer, Qt
+from PySide6.QtCore import QEvent, QEventLoop, QPoint, QPointF, QTimer, Qt
 from PySide6.QtGui import QWheelEvent
 from PySide6.QtWidgets import (
     QApplication,
@@ -37,6 +37,7 @@ from component.scroll.vsync_pacer import (
 from component.scroll_area.smooth_scroll_area import SmoothScrollArea
 from component.tab.base_table_widget import BaseTableWidget
 from component.widget.animation_stack_widget import AnimationStackWidget
+from view.read.read_enum import ReadMode
 from view.read.read_new_graphics import ReadNewGraphics
 from view.read.read_new_graphics_item import ReadNewGraphicsItem
 
@@ -207,6 +208,33 @@ class HighRefreshRateUiTests(unittest.TestCase):
 
     def test_reader_spinner_uses_vsync_ticker_and_advances_by_dt(self):
         view = ReadNewGraphics()
+        view._download_around_current = lambda: None
+        view._waifu2x_around_current = lambda: None
+        view._decode_visible = lambda vis=None: None
+        try:
+            view.indexChanged.disconnect(view.after_index_change)
+        except Exception:
+            pass
+        view.after_index_change = lambda idx: None
+
+        def _cleanup():
+            view._scroller.stop()
+            view._spin_timer.stop()
+            view._scene.removeEventFilter(view)
+            view._scene.clear()
+            view._items = []
+            view.close()
+            view.deleteLater()
+            QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+            QApplication.processEvents()
+
+        self.addCleanup(_cleanup)
+        view._mode = ReadMode.UpDown
+        view._first_show = False
+        view.resize(600, 420)
+        view.show()
+        view._update_cross()
+
         self.assertIsInstance(view._spin_timer, VsyncTicker)
         ReadNewGraphicsItem.SPIN_PHASE = 0.0
 
@@ -216,16 +244,18 @@ class HighRefreshRateUiTests(unittest.TestCase):
         self.assertAlmostEqual(ReadNewGraphicsItem.SPIN_PHASE, 0.1 * ReadNewGraphicsItem.SPIN_SPEED, places=5)
         self.assertFalse(view._spin_timer.isActive())
 
-        # With an active downloading item (unknown size), ticker stays active
+        # With a visible active downloading item (unknown size), ticker stays active
         item = ReadNewGraphicsItem(0)
+        item._def_aspect = 1.5
         item._reply = object()
         item._progress = None
         view._items = [item]
+        view._scene.addItem(item)
+        view._relayout_all()
         view._spin_timer.start()
         view._on_spin(0.2)
         self.assertTrue(view._spin_timer.isActive())
         view._spin_timer.stop()
-        view.close()
 
     def test_install_smooth_scroll_and_containers(self):
         # BaseTableWidget gets both vertical & horizontal SmoothScrollBar
