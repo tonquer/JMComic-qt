@@ -10,6 +10,7 @@ from config import config
 from config.global_config import GlobalConfig
 from config.setting import Setting
 from qt_owner import QtOwner
+from tools.jm_crypto import JmCryptoTool
 from tools.log import Log
 from tools.str import Str
 from tools.tool import ToolUtil
@@ -460,16 +461,6 @@ class ServerReq(object):
             return text
 
     def ParseData(self, data) -> str:
-        # param = "{}{}".format(self.now, "18comicAPPContent")
-        # key = hashlib.md5(param.encode("utf-8")).hexdigest()
-        # aes = AES.new(key.encode("utf-8"), AES.MODE_ECB)
-        # byteData = base64.b64decode(data.encode("utf-8"))
-        # result = aes.decrypt(byteData)
-        # unpad = lambda s: s[0:-s[-1]]
-        # result2 = unpad(result)
-        # newData = result2.decode()
-        # return newData
-        from jmcomic import JmCryptoTool
         return JmCryptoTool.decode_resp_data(data, ts=self.now)
 
 

@@ -8,7 +8,6 @@ Pysocks
 cryptography==44.0.3; sys_platform == "darwin"
 natsort
 curl_cffi>=0.13.0,<=0.17.1
-jmcomic==2.6.20
 webdavclient3
 tqdm
 pysmb

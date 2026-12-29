@@ -22,12 +22,13 @@ from tools.anim_player import CreateAnimPlayer
 from tools.image_codec import DecodeBytesToQImage
 from tools.tool import ToolUtil, time_me
 from view.read.read_new_pool import ReadNewPoolManager
-from PySide6.QtCore import (Qt, QRectF, QSize, QBuffer, QByteArray, QIODevice,
+from PySide6.QtCore import (Qt, QRect, QRectF, QSize, QBuffer, QByteArray, QIODevice,
                             QUrl, QObject, QRunnable, QThreadPool, Signal, QTimer,
                             QAbstractAnimation, QVariantAnimation, QEasingCurve,
                             QElapsedTimer, QPointF, QEvent, QPoint, QSizeF)
 from PySide6.QtGui import (QImageReader, QImage, QPixmap, QPainter, QColor,
-                           QTransform, QSurfaceFormat, QPen, QPalette, QMovie)
+                           QTransform, QSurfaceFormat, QPen, QPalette, QMovie,
+                           QRegion)
 # 注意：PySide6 里 QOpenGLWidget 在独立的 QtOpenGLWidgets 模块（不在 QtWidgets）
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from PySide6.QtWidgets import (QApplication, QGraphicsView, QGraphicsScene,
@@ -135,6 +136,7 @@ class ReadNewGraphics(QGraphicsView):
         # （viewport 的 autoFillBackground）在 QOpenGLWidget 视口上不起作用——
         # GL 每帧是 glClear 到透明黑，看过去就是"空白区发黑 / 上一帧残留"。
         self._scene.setBackgroundBrush(self._default_bg())
+        self._configure_software_viewport(self.viewport())
         # 预下载范围：以当前页 _cur_idx 为基准，往前/往后各几张（与视窗大小无关）
         # self._prefetch_back = self.PREFETCH_BACK
         # self._prefetch_ahead = self.PREFETCH_AHEAD
@@ -198,6 +200,7 @@ class ReadNewGraphics(QGraphicsView):
                                        # 变化都把位置按回这个值，防止跳到别处
         self._sub = 0.0          # 亚像素偏移：滚动条只走整数，小数部分由 OpenGL transform 或软件物理像素偏移承载
         self._sub_applied = 0.0  # 已应用到 transform 的偏移（去重，避免无谓的全量重绘）
+        self._last_scroll_sub = 0.0  # 上次 scrollContentsBy/更新时已提交到软件视口的 _sub，用于提前判定整视口重绘
         self._soft_sub_offset = (0.0, 0.0)  # 软件高 DPI 模式的逐物理像素绘制平移 (ox, oy)，不触发 setTransform
         self._cur_idx = -1       # 上次发出的"当前是第几张图"（indexChanged 去重；-1=还没有图）
 
@@ -262,6 +265,12 @@ class ReadNewGraphics(QGraphicsView):
         # 图片按宽度铺满、高度可超出视口，靠这个偏移在页内上下滚；到边界再翻页。
         self._page_scroll = 0.0
         self._sw_drag_pos = None                # 单页等宽：拖拽滚动的上一个鼠标位置
+        self._sw_edge_accum = 0.0               # 单页等宽：到达页边界后继续向外的像素累积（防微小手势连续跳页）
+        self._sw_edge_clock = QElapsedTimer()   # 单页等宽：无阶段触控板手势超时重置计时
+        self._sw_gesture_flipped = False        # 单页等宽：同一次像素手势/拖拽已翻页标记（忽略剩余惯性）
+        self._sw_flipped_dir = 0                # 单页等宽：本次手势翻页方向（+1/-1），无阶段反向输入时可立即解锁
+        self._sw_flip_threshold = 60.0          # 单页等宽：已在页边界时翻页所需的最小越界像素阈值
+        self._finishing_decode_item = None      # _on_loaded 回调期间防重入标记
         # 单页等宽的平滑滚动（滚轮缓动 / 拖拽惯性），全部走 VSync 锁定屏幕刷新率
         self._sw_anim = VsyncTicker(self._on_sw_anim_tick, widget=self, parent=self)
         self._sw_target = 0.0                   # 平滑滚动的目标偏移（连滚时叠加）
@@ -276,6 +285,7 @@ class ReadNewGraphics(QGraphicsView):
 
         self._page_wheel_accum = 0.0            # 页模式高精度滚轮/触控板角度累积器
         self._page_wheel_clock = QElapsedTimer()
+        self._page_gesture_consumed = False
         self._edge_px_accum = 0.0               # 触控板边界过滚像素累积器（防 50ms 误切章）
         self._edge_px_clock = QElapsedTimer()
 
@@ -350,6 +360,7 @@ class ReadNewGraphics(QGraphicsView):
         else:
             self._openglWidget = None
             self.setViewport(QWidget())        # 换回普通光栅视口
+            self._configure_software_viewport(self.viewport())
             self.setViewportUpdateMode(QGraphicsView.MinimalViewportUpdate)
             # 切回软件模式时主动清零残留的亚像素 transform（页模式与滚动模式都干净）
             self._sub = 0.0
@@ -373,6 +384,57 @@ class ReadNewGraphics(QGraphicsView):
         restore()
         # 换视口后 widget 尺寸异步稳定，事件循环下一轮再按一次位置
         QTimer.singleShot(0, restore)
+
+    def _configure_software_viewport(self, vp):
+        """软件光栅视口关闭冗余自动填背景：QGraphicsView::drawBackground 会负责绘制
+        所有未被不透明图片覆盖的暴露区域，避免大窗口整帧重绘时背景被重复填充两次。"""
+        if vp is not None:
+            vp.setAutoFillBackground(False)
+            vp.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
+
+    def drawBackground(self, painter: QPainter, rect: QRectF):
+        """连续阅读软件路径跳过已被不透明图片完全遮挡的背景区域，降低大视口整帧填充开销。"""
+        if self._opengl or not ReadMode.isScroll(self._mode) or not self._items:
+            super().drawBackground(painter, rect)
+            return
+        bg = self._scene.backgroundBrush()
+        if bg.style() != Qt.BrushStyle.SolidPattern:
+            super().drawBackground(painter, rect)
+            return
+        t = painter.transform()
+        if t.isRotating() or abs(t.m11() - 1.0) > 1e-6 or abs(t.m22() - 1.0) > 1e-6:
+            super().drawBackground(painter, rect)
+            return
+
+        r_left = math.floor(rect.left())
+        r_top = math.floor(rect.top())
+        r_right = math.ceil(rect.right())
+        r_bottom = math.ceil(rect.bottom())
+        if r_right <= r_left or r_bottom <= r_top:
+            return
+        bg_region = QRegion(QRect(r_left, r_top, r_right - r_left + 1, r_bottom - r_top + 1))
+        ox, oy = self._soft_sub_offset
+        items = self._items
+        for idx in self.visible_indices():
+            it = items[idx]
+            if it._fit or it._movie is not None:
+                continue
+            pm = it.pixmap
+            if pm is None or pm.isNull() or pm.hasAlpha():
+                continue
+            draw_rect = it._pixmap_draw_rect(pm)
+            pos = it.pos()
+            # 向内缩 1 个逻辑像素，确保在任意分数 DPR 与亚像素平移下都严格位于不透明图元内部
+            ol = math.ceil(pos.x() + draw_rect.x() + ox) + 1
+            ot = math.ceil(pos.y() + draw_rect.y() + oy) + 1
+            or_ = math.floor(pos.x() + draw_rect.x() + draw_rect.width() + ox) - 1
+            ob = math.floor(pos.y() + draw_rect.y() + draw_rect.height() + oy) - 1
+            if or_ > ol and ob > ot:
+                bg_region -= QRegion(QRect(ol, ot, or_ - ol, ob - ot))
+                if bg_region.isEmpty():
+                    return
+        for rc in bg_region:
+            painter.fillRect(rc, bg)
 
     # ================ 背景 ================
 
@@ -475,6 +537,10 @@ class ReadNewGraphics(QGraphicsView):
         self._scroller.stop()     # 进行中的滚动动画会和恢复的位置互相拉扯
         self._zoom = z
         self._update_cross()
+        # 缩放可能连着来很多步（Ctrl+滚轮）：必须在重排与恢复滚动位置之前启动防抖定时器，
+        # 否则 _set_scroll_min_s -> scrollContentsBy -> _load_visible 会把首步当成静止态
+        # 立即提交一批中间尺寸的解码任务；新入屏的无占位图项目仍会立即解码。
+        self._decode_refresh.start()
         self._relayout_all()
         # ---- 恢复滚动轴：同一内容点回到同一视口位置 ----
         s_new = self._s_of_anchor(idx, frac)
@@ -484,9 +550,6 @@ class ReadNewGraphics(QGraphicsView):
         if self._cross > self._cross_view_len():
             cbar.setValue(round(frac_c * self._cross - pc))
         self._load_visible()
-        # 缩放可能连着来很多步（Ctrl+滚轮）：用防抖定时器，等停下来再统一重解，
-        # 避免每一步都触发一次解码/下载（中间尺寸的解码纯属浪费）。
-        self._decode_refresh.start()
 
     def _zoom_page(self, z: float, anchor):
         """页模式缩放：item 的 scale 变换。
@@ -504,10 +567,10 @@ class ReadNewGraphics(QGraphicsView):
         else:
             self._zoom = z
             self._page_pan = QPointF(0.0, 0.0)   # 以中心为锚点：平移复位
+        # 同连续模式：先启动防抖定时器再刷新可见区，停下来再统一重解
+        self._decode_refresh.start()
         self._show_page(self._page, 0)              # 重新摆放
         self._load_visible()
-        # 同连续模式：缩放连发时用防抖定时器，停下来再统一重解
-        self._decode_refresh.start()
 
     def _zoom_single_width_to(self, z_new: float):
         """单页等宽模式缩放：保持"视口中心那一行内容"不动（以中心为锚点）。
@@ -574,6 +637,7 @@ class ReadNewGraphics(QGraphicsView):
           （实测 0.9× 缩放比 1:1 慢 5 倍），而且白占内存。压缩字节还在 `_buf`
           里的直接后台重解（不走网络）；已被 LRU 回收的就不值得为"缩小"重新
           下载了，先留着大图（降采样绘制）。"""
+        self._decode_refresh.stop()
         if not ReadMode.isScroll(self._mode):
             its = []
             for pg in (self._page - 1, self._page, self._page + 1):
@@ -586,13 +650,17 @@ class ReadNewGraphics(QGraphicsView):
             after = Setting.PictureShowCount.value
             curIdx = max(0, self._cur_idx)
             vis = self.visible_indices()
+            vis_set = set(vis)
             lo = min([max(0, curIdx - front)] + vis)
             hi = max([curIdx + after] + vis)
             its = [(it.index, it) for it in self._items[lo:hi + 1]]
+            # 换屏/缩放后优先更新当前可见图，再按距当前页距离更新相邻图
+            its.sort(key=lambda pair: (0 if pair[0] in vis_set else 1, abs(pair[0] - curIdx)))
 
         # max_px = self._decode_max_px()        # 与 DecodeTask / QMovie 同一套口径
         # 重新评估：上一轮排队但还没发出去的重下需求全部作废（可能又缩回去了、
         # 也可能已经被别的路径下完了），避免用过期队列反复重下。
+        dpr = max(1.0, float(self.devicePixelRatioF() or 1.0))
         for idx, it in its:
             # 动图不重新下载/重解：它的原图字节在 _raw 里，只需要把每帧解码尺寸改掉——
             # 下面的 _refresh_playing 会更新 QMovie.setScaledSize
@@ -605,15 +673,38 @@ class ReadNewGraphics(QGraphicsView):
             if it.is_need_waifu2x:
                 if not it.waifu_file_data:
                     continue
-                toW, toH = self._get_decode_to_size(target, it.waifu_file_data)
+                src_data = it.waifu_file_data
+                is_waifu = True
             else:
                 if not it._buf:
                     continue
-                toW, toH = self._get_decode_to_size(target, it.file_data)
+                src_data = it.file_data
+                is_waifu = False
+            toW, toH = self._get_decode_to_size(target, src_data)
+            param = self._decode_param_key(toW, toH, src_data, is_waifu, dpr)
 
-            if it.decoding_param == QSizeF(toW, toH):
+            if it.decoding_param == param:
+                if (toW == 0 and toH == 0
+                        and it.pixmap is not None and not it.pixmap.isNull()
+                        and abs((it.pixmap.devicePixelRatioF() or 1.0) - dpr) > 1e-3):
+                    it.pixmap.setDevicePixelRatio(dpr)
+                    it.update()
                 continue
-            # 把之前的任务取消
+            # 原尺寸无需缩放分支：若已有完整原图位图且仅 DPR 变化（无在途解码），直接同步位图 DPR
+            if (toW == 0 and toH == 0
+                    and it._decoding is None
+                    and it.pixmap is not None and not it.pixmap.isNull()
+                    and src_data is not None and src_data.w > 0 and src_data.h > 0
+                    and it.pixmap.width() == src_data.w and it.pixmap.height() == src_data.h
+                    and isinstance(it.decoding_param, tuple)
+                    and len(it.decoding_param) == 7
+                    and it.decoding_param[0] == 0 and it.decoding_param[1] == 0
+                    and it.decoding_param[3:] == param[3:]):
+                it.pixmap.setDevicePixelRatio(dpr)
+                it.decoding_param = param
+                it.update()
+                continue
+            # 把之前的任务取消（旧位图继续作为占位，直到新比例解码结果通过序号校验后替换）
             if it._decoding:
                 self.read_task.ClearQImageTaskById(it._decoding)
                 it._decoding = None
@@ -768,6 +859,17 @@ class ReadNewGraphics(QGraphicsView):
             w *= z
             h *= z
         return QSizeF(max(1, w), max(1, h))
+
+    def _decode_param_key(self, toW: float, toH: float, file_data: FileData, is_waifu: bool, dpr: float):
+        """生成包含物理目标宽高、DPR 与源图版本的解码签名，防止跨屏仅 DPR 变化时漏掉重解。"""
+        dpr_val = max(1.0, float(dpr or 1.0))
+        dpr_key = round(dpr_val, 3)
+        phys_w = int(round(toW * dpr_val)) if toW > 0 else 0
+        phys_h = int(round(toH * dpr_val)) if toH > 0 else 0
+        src_w = int(getattr(file_data, "w", 0) or 0) if file_data is not None else 0
+        src_h = int(getattr(file_data, "h", 0) or 0) if file_data is not None else 0
+        src_len = len(file_data.data) if (file_data is not None and getattr(file_data, "data", None)) else 0
+        return (phys_w, phys_h, dpr_key, bool(is_waifu), src_w, src_h, src_len)
 
     @timed
     def _get_decode_to_size(self, size, file_data:FileData):
@@ -1621,53 +1723,119 @@ class ReadNewGraphics(QGraphicsView):
         if self._page_scroll > hi:
             self._page_scroll = hi
 
+    def _reset_sw_gesture(self):
+        """重置单页等宽模式的像素手势/拖拽边界累积与单次翻页锁。"""
+        self._sw_edge_accum = 0.0
+        self._sw_gesture_flipped = False
+        self._sw_flipped_dir = 0
+
+    def _sw_scroll_bounded(self, delta: float, allow_flip: bool = True, flip_threshold: float = None):
+        """单页等宽模式的边界保护滚动：
+        1) 未到当前页顶/底前，先把本页位置钳制到边界，绝不跳过图首/图尾；
+        2) 只有本次输入前已在边界，且非惯性阶段时，才按方向累计越界像素；
+        3) 越界累计达到最小阈值才翻一页，并锁定本次手势避免同一手势/惯性连续跳页。"""
+        self._sw_anim.stop()
+        self._sw_kinetic.stop()
+        if abs(delta) < 1e-9:
+            return
+        if self._sw_gesture_flipped:
+            return
+        max_s = self._page_scroll_max(self._page)
+        eps = 0.5
+        threshold = float(self._sw_flip_threshold if flip_threshold is None else flip_threshold)
+
+        if delta > 0.0:
+            if self._page_scroll < max_s - eps:
+                # 页内仍有剩余内容：先展示到本页底部，不直接换页
+                self._sw_edge_accum = 0.0
+                self._page_scroll = min(max_s, self._page_scroll + delta)
+                self._place_page(self._page, 0.0)
+            else:
+                self._page_scroll = max_s
+                if allow_flip and self._page < self._max_page():
+                    if self._sw_edge_accum < 0.0:
+                        self._sw_edge_accum = 0.0
+                    self._sw_edge_accum += delta
+                    if self._sw_edge_accum >= threshold:
+                        self._page += 1
+                        self._page_scroll = 0.0
+                        self._page_pan = QPointF(0.0, 0.0)
+                        self._sw_drag_samples = []
+                        self._sw_edge_accum = 0.0
+                        self._sw_gesture_flipped = True
+                        self._sw_flipped_dir = 1
+                        self._show_page(self._page, 0)
+                else:
+                    self._place_page(self._page, 0.0)
+        else:
+            if self._page_scroll > eps:
+                # 页内上方仍有剩余内容：先回到本页顶部，不直接翻上一页
+                self._sw_edge_accum = 0.0
+                self._page_scroll = max(0.0, self._page_scroll + delta)
+                self._place_page(self._page, 0.0)
+            else:
+                self._page_scroll = 0.0
+                if allow_flip and self._page > 0:
+                    if self._sw_edge_accum > 0.0:
+                        self._sw_edge_accum = 0.0
+                    self._sw_edge_accum += delta
+                    if self._sw_edge_accum <= -threshold:
+                        self._page -= 1
+                        self._page_scroll = self._page_scroll_max(self._page)
+                        self._page_pan = QPointF(0.0, 0.0)
+                        self._sw_drag_samples = []
+                        self._sw_edge_accum = 0.0
+                        self._sw_gesture_flipped = True
+                        self._sw_flipped_dir = -1
+                        self._show_page(self._page, 0)
+                else:
+                    self._place_page(self._page, 0.0)
+        self._sw_target = self._page_scroll
+        self._refresh_index()
+
+    def _sw_scroll_pixel(self, delta: float, phase=Qt.ScrollPhase.NoScrollPhase) -> bool:
+        """单页等宽模式的触控板像素滚动：按手势阶段管理边界累积、翻页锁与无阶段超时重置。
+        返回 True 表示本次手势已消费过翻页（含刚翻页或后续被翻页锁拦截的事件），调用方不得继续累计章节越界。"""
+        if phase == Qt.ScrollPhase.ScrollBegin:
+            self._reset_sw_gesture()
+        elif phase == Qt.ScrollPhase.NoScrollPhase:
+            if (not self._sw_edge_clock.isValid()
+                    or self._sw_edge_clock.elapsed() > 260
+                    or (self._sw_gesture_flipped and self._sw_flipped_dir * delta < 0.0)):
+                self._reset_sw_gesture()
+        self._sw_edge_clock.restart()
+        # 触控板惯性阶段只允许页内滚动到边界，不触发跨页翻页
+        allow_flip = (phase != Qt.ScrollPhase.ScrollMomentum)
+        self._sw_scroll_bounded(delta, allow_flip=allow_flip)
+        locked = self._sw_gesture_flipped
+        if phase == Qt.ScrollPhase.ScrollEnd:
+            self._reset_sw_gesture()
+        return locked
+
     def _scroll_or_flip_page(self, delta: float):
         """单页等宽模式：**立即**沿阅读方向滚动 delta（>0 = 往阅读方向前进）。
 
-        页内还能滚就只滚；滚到顶/底越过边界才翻到上一页/下一页
-        （上一页落在它的底部，下一页落在顶部）。
-        拖拽/自动翻页用这个（要跟手、不要缓动）；滚轮/键盘走 _sw_scroll_by。"""
-        self._sw_anim.stop()
-        self._sw_kinetic.stop()
-        max_s = self._page_scroll_max(self._page)
-        nxt = self._page_scroll + delta
-        if nxt < 0.0:
-            if self._page > 0:                    # 越过顶部 -> 上一页底部
-                self._page -= 1
-                self._page_scroll = self._page_scroll_max(self._page)
-                self._page_pan = QPointF(0.0, 0.0)
-                self._sw_drag_samples = []
-                self._show_page(self._page, 0)
-            else:                                 # 首页顶部：停住
-                self._page_scroll = 0.0
-                self._place_page(self._page, 0.0)
-        elif nxt > max_s:
-            if self._page < self._max_page():     # 越过底部 -> 下一页顶部
-                self._page += 1
-                self._page_scroll = 0.0
-                self._page_pan = QPointF(0.0, 0.0)
-                self._sw_drag_samples = []
-                self._show_page(self._page, 0)
-            else:                                 # 末页底部：停住
-                self._page_scroll = max_s
-                self._place_page(self._page, 0.0)
-        else:
-            self._page_scroll = nxt
-            self._place_page(self._page, 0.0)
-        self._sw_target = self._page_scroll
-        self._refresh_index()
+        统一走边界保护路径：先到达本页顶/底，已在边界累计超过阈值才翻页。"""
+        self._sw_scroll_pixel(delta, Qt.ScrollPhase.NoScrollPhase)
 
     # ---- 单页等宽：平滑滚动（VSync 滚轮缓动 + VSync 拖拽惯性） ----
 
     def _sw_scroll_by(self, delta: float):
-        """平滑滚动 delta（>0 前进）。滚轮/键盘用；连滚时在目标值上叠加，速度连续。"""
+        """平滑滚动 delta（>0 前进）。滚轮/键盘用；同向连滚在目标值上叠加，反向时取消原方向剩余距离；
+        未到页顶/页底前先滚到边界，已处于边界再继续输入才翻页。"""
         running = self._sw_anim.isActive()
-        base = self._sw_target if running else self._page_scroll
+        if running:
+            rem = self._sw_target - self._page_scroll
+            base = self._page_scroll if (rem * delta < 0.0) else self._sw_target
+        else:
+            base = self._page_scroll
         target = base + delta
         max_s = self._page_scroll_max(self._page)
+        eps = 0.5
         if target < 0.0:
-            if self._page > 0:                    # 越过顶部 -> 上一页底部
+            if self._page_scroll <= eps and self._page > 0:  # 已在顶部且继续后退 -> 上一页底部
                 self._sw_anim.stop()
+                self._sw_kinetic.stop()
                 self._page -= 1
                 self._page_scroll = self._page_scroll_max(self._page)
                 self._sw_target = self._page_scroll
@@ -1678,8 +1846,9 @@ class ReadNewGraphics(QGraphicsView):
                 self._sw_animate_to(0.0)
             return
         if target > max_s:
-            if self._page < self._max_page():     # 越过底部 -> 下一页顶部
+            if self._page_scroll >= max_s - eps and self._page < self._max_page():  # 已在底部且继续前进 -> 下一页顶部
                 self._sw_anim.stop()
+                self._sw_kinetic.stop()
                 self._page += 1
                 self._page_scroll = 0.0
                 self._sw_target = 0.0
@@ -1728,24 +1897,52 @@ class ReadNewGraphics(QGraphicsView):
             self._place_page(self._page, 0.0)
             self._sw_anim.stop()
             return
+        if (not self._opengl
+                and dpr > 1.0 + 1e-6
+                and abs(target - self._page_scroll) <= (1.0 / dpr) + 1e-6):
+            rdx, rdy = self._reading_dir_vec()
+            axis_dir = rdy if ReadMode.isUpDown(self._mode) else rdx
+            cur_phys = math.floor((-axis_dir * self._page_scroll) * dpr + 0.5)
+            target_phys = math.floor((-axis_dir * target) * dpr + 0.5)
+            if cur_phys == target_phys:
+                self._page_scroll = target
+                self._place_page(self._page, 0.0)
+                self._sw_anim.stop()
+                return
         self._place_page(self._page, 0.0)
 
     def _on_sw_kinetic(self, dt: float):
-        """拖拽松手后的惯性（VSync 同步）：位置 += 速度×dt，速度指数衰减，到边界停。"""
+        """拖拽松手后的惯性（VSync 同步）：按指数衰减精确积分计算位移，跨刷新率滑行距离一致，到边界停。"""
         dt_ms = dt * 1000.0
-        self._sw_vel *= math.exp(-dt_ms / 240.0)
-        if abs(self._sw_vel) < 0.02:
+        v0 = self._sw_vel
+        v_stop = float(ReadNewScroller.KINETIC_STOP)
+        if abs(v0) <= v_stop:
+            self._sw_vel = 0.0
             self._sw_kinetic.stop()
             return
+        tau = float(ReadNewScroller.KINETIC_TAU)
+        next_v = v0 * math.exp(-dt_ms / tau)
+        if abs(next_v) <= v_stop:
+            step = math.copysign((abs(v0) - v_stop) * tau, v0)
+            reached_stop = True
+        else:
+            step = v0 * tau * (-math.expm1(-dt_ms / tau))
+            reached_stop = False
         max_s = self._page_scroll_max(self._page)
-        nxt = self._page_scroll + self._sw_vel * dt_ms
+        nxt = self._page_scroll + step
         if nxt <= 0.0 or nxt >= max_s:            # 到边界直接停（不做回弹）
             self._page_scroll = max(0.0, min(max_s, nxt))
             self._place_page(self._page, 0.0)
+            self._sw_vel = 0.0
             self._sw_kinetic.stop()
             return
         self._page_scroll = nxt
         self._place_page(self._page, 0.0)
+        if reached_stop:
+            self._sw_vel = 0.0
+            self._sw_kinetic.stop()
+        else:
+            self._sw_vel = next_v
 
     @timed
     def _place_page(self, page: int, offset: float):
@@ -1937,6 +2134,7 @@ class ReadNewGraphics(QGraphicsView):
         self._sw_drag_pos = None
         self._sw_drag_samples = []
         self._sw_vel = 0.0
+        self._reset_sw_gesture()
 
     # ---- 页模式：拖拽翻页（拖出邻页，松手判定翻页/弹回） ----
 
@@ -2057,11 +2255,29 @@ class ReadNewGraphics(QGraphicsView):
 
     def _on_page_auto(self):
         if self._mode == ReadMode.Samewight:
-            if self._page >= self._max_page() and self._page_scroll >= self._page_scroll_max(self._page) - 0.5:
+            max_s = self._page_scroll_max(self._page)
+            if self._page_scroll < max_s - 0.5:
+                # 先完整展示当前页剩余图尾，停留一个完整阅读间隔后再翻到下一页
+                step = max(1.0, self._page_axis_len())
+                self._sw_anim.stop()
+                self._sw_kinetic.stop()
+                self._page_scroll = min(max_s, self._page_scroll + step)
+                self._sw_target = self._page_scroll
+                self._place_page(self._page, 0.0)
+                self._refresh_index()
+            elif self._page >= self._max_page():
                 self.qtTool.CloseScrollAndTurn()
                 return
-            # 单页等宽：每次滚一屏，到边界自动翻页（保持连续滚动的手感）
-            self._scroll_or_flip_page(max(1.0, self._page_axis_len()))
+            else:
+                self._sw_anim.stop()
+                self._sw_kinetic.stop()
+                self._page += 1
+                self._page_scroll = 0.0
+                self._sw_target = 0.0
+                self._page_pan = QPointF(0.0, 0.0)
+                self._sw_drag_samples = []
+                self._show_page(self._page, 0)
+                self._refresh_index()
         else:
             if self._page >= self._max_page():
                 self.qtTool.CloseScrollAndTurn()
@@ -2093,7 +2309,9 @@ class ReadNewGraphics(QGraphicsView):
         gen = self._mode_switch_gen
         self._reset_edge_counts()        # 切方向后重新算"到顶/到底"的连续次数
         self._page_wheel_accum = 0.0
+        self._page_gesture_consumed = False
         self._edge_px_accum = 0.0
+        self._reset_sw_gesture()
         # 切方向时把缩放重置为该方向的默认值（ttb=0.8，左右=1.0）。
         # 必须在 _update_cross / _show_page 之前改：cross 和页模式的 scale
         # 都直接吃 self._zoom。
@@ -2123,8 +2341,8 @@ class ReadNewGraphics(QGraphicsView):
             self._apply_policies()
             self._update_cross()
             self._page_pan = QPointF(0.0, 0.0)   # 槽位方向变了，平移复位
-            self._show_page(self._page_of_index(max(0, idx)), 0)
             self._decode_refresh.start()
+            self._show_page(self._page_of_index(max(0, idx)), 0)
             return
         # 连续模式：记录当前所在图与图内比例，切换方向后保留精细阅读位置
         was_scroll = ReadMode.isScroll(self._mode)
@@ -2159,10 +2377,10 @@ class ReadNewGraphics(QGraphicsView):
             self._apply_pending_scroll()       # 按图内锚点恢复阅读位置
             self._load_visible()
 
+        self._decode_refresh.start()
         restore()
         QTimer.singleShot(0, restore)                # policy 改变 viewport 后再来一次
         QTimer.singleShot(150, partial(self._finish_mode_switch, gen))   # 150ms 后认为切换稳定
-        self._decode_refresh.start()
 
     def _apply_pending_scroll(self):
         """把位置按到待定值（模式切换期间，range 每变一次就按一次）。"""
@@ -2293,17 +2511,22 @@ class ReadNewGraphics(QGraphicsView):
                 else:
                     self._soft_sub_offset = (-sub, 0.0)
             bar_changed = (bar.value() != vi)
+            sub_changed = abs(self._sub - old_sub) > 1e-9
             if bar_changed:
                 bar.setValue(vi)
-            if abs(self._sub - old_sub) > 1e-9:
-                self.viewport().update()
-                if (not bar_changed
-                        and not getattr(self, "_correcting_len", False)
-                        and hasattr(self, "_refresh_index")):
-                    prev_idx = self._cur_idx
-                    self._refresh_index()
-                    if self._cur_idx != prev_idx:
-                        self._load_visible()
+            if sub_changed:
+                self._last_scroll_sub = self._sub
+                if not bar_changed:
+                    self.viewport().update()
+                    if (not getattr(self, "_correcting_len", False)
+                            and hasattr(self, "_refresh_index")):
+                        prev_idx = self._cur_idx
+                        self._refresh_index()
+                        if self._cur_idx != prev_idx:
+                            self._load_visible()
+                elif (not hasattr(self, "viewportUpdateMode")
+                        or self.viewportUpdateMode() != QGraphicsView.FullViewportUpdate):
+                    self.viewport().update()
             return
         self._soft_sub_offset = (0.0, 0.0)
         if snap:
@@ -2466,9 +2689,13 @@ class ReadNewGraphics(QGraphicsView):
             # 否则和动画插值互相拉扯）
             self._scroller.retarget_end()
             return
+        if self._scroller.is_moving():
+            # 自动滚动 / 惯性 / 拖拽 / 滚轮运动期间优先保持当前阅读内容连续，不强拉到底部
+            return
         if self._anchoring and self._was_at_end:
-            # 贴端锚点：原本在阅读方向末端，追加内容后仍贴末端
+            # 贴端锚点：静止时原本在阅读方向末端，追加内容后仍贴末端并同步滚动器基准
             self._set_scroll_min_s(self._total - self._viewport_len())
+            self._scroller.sync_position(self._scroll_min_s())
 
     # ================ 布局 ================
 
@@ -2902,29 +3129,78 @@ class ReadNewGraphics(QGraphicsView):
 
     @timed
     def _start_decode_if_ready(self, it: ReadNewGraphicsItem):
-        """条件满足就丢给线程池解码：已下完（_buf 非空）、没在解码、没失败。"""
-        isForce = False
-        if it.is_need_waifu2x and not it._cur_is_waifu2x_px:
-            isForce = True
-        if not it.is_need_waifu2x and it._cur_is_waifu2x_px:
-            isForce = True
-        if it._pending_decode:
-            isForce = True
+        """条件满足就丢给线程池解码：已下完（_buf 非空）、没在解码、没失败。
+        对重新进入预解码窗口的静态图，也会核对当前目标物理尺寸与 DPR：若在离屏期间
+        发生了窗口缩放或跨屏 DPR 变化，保留旧图作占位并取消过期在途任务后重解。"""
+        waifu_mismatch = (
+            (it.is_need_waifu2x and not it._cur_is_waifu2x_px)
+            or ((not it.is_need_waifu2x) and it._cur_is_waifu2x_px)
+        )
+        isForce = waifu_mismatch or bool(it._pending_decode)
 
         if it._failed:
             return
-        if it._decoding:
+        if it is getattr(self, "_finishing_decode_item", None):
             return
         # 动图已有 QMovie 或 _raw 时不需要再次静态解码（尺寸变化由 QMovie.setScaledSize 处理）
         if it.isAnima and (it._movie is not None or it.is_animated) and not it._pending_decode:
-            return
-        if not isForce and (it.pixmap is not None and not it.pixmap.isNull()):
             return
         if it.is_need_waifu2x and not it.waifu_file_data:
             if it._waifu_reply is None and it._buf:
                 self._waifu2x_around_current()
             return
         if not it._buf:
+            return
+
+        resizing_debounced = self._decode_refresh.isActive()
+        dpr = max(1.0, float(self.devicePixelRatioF() or 1.0))
+        if not it.isAnima and it._reply is None:
+            src_data = it.waifu_file_data if it.is_need_waifu2x else it.file_data
+            target = self._decode_target_size(it)
+            if target.isValid() and src_data is not None:
+                toW, toH = self._get_decode_to_size(target, src_data)
+                param = self._decode_param_key(toW, toH, src_data, bool(it.is_need_waifu2x), dpr)
+                same_source = (
+                    isinstance(it.decoding_param, tuple)
+                    and len(it.decoding_param) == 7
+                    and it.decoding_param[3:] == param[3:]
+                )
+                if it._decoding:
+                    if it.decoding_param is None or it.decoding_param == param:
+                        return
+                    if resizing_debounced and same_source:
+                        # 连续调宽/缩放期间同源解码任务仍在途：暂不反复取消重派，
+                        # 等尺寸稳定后由 _decode_refresh -> _refresh_decodes 统一按最终尺寸替换。
+                        return
+                    # 离屏重返或源图变更：取消过期在途解码任务，改派当前目标
+                    self.read_task.ClearQImageTaskById(it._decoding)
+                    it._decoding = None
+                    isForce = True
+                elif it.pixmap is not None and not it.pixmap.isNull():
+                    if it.decoding_param is not None and it.decoding_param != param:
+                        if resizing_debounced and same_source and not waifu_mismatch:
+                            return
+                        # 原尺寸无需缩放分支：若已有完整原图位图且仅 DPR 变化，直接同步位图 DPR
+                        if (toW == 0 and toH == 0
+                                and src_data.w > 0 and src_data.h > 0
+                                and it.pixmap.width() == src_data.w and it.pixmap.height() == src_data.h
+                                and same_source
+                                and it.decoding_param[0] == 0 and it.decoding_param[1] == 0):
+                            it.pixmap.setDevicePixelRatio(dpr)
+                            it.decoding_param = param
+                            it.update()
+                            return
+                        isForce = True
+                    elif (not isForce
+                            and toW == 0 and toH == 0
+                            and abs((it.pixmap.devicePixelRatioF() or 1.0) - dpr) > 1e-3):
+                        it.pixmap.setDevicePixelRatio(dpr)
+                        it.update()
+                        return
+
+        if it._decoding:
+            return
+        if not isForce and (it.pixmap is not None and not it.pixmap.isNull()):
             return
 
         toW, toH = 0, 0
@@ -2936,19 +3212,19 @@ class ReadNewGraphics(QGraphicsView):
         if it.isAnima:
             size = self._decode_target_size(it)
             toW, toH = self._get_decode_to_size(size, it.file_data)
-            it.decoding_param = QSizeF(toW, toH)
-            it._decoding = self.read_task.AddQImageTask(it._buf, self.devicePixelRatioF(), toW, toH, Qt.IgnoreAspectRatio, callBack=self._on_loaded, backParam=(it.index, False, gen, decodeSeq))
+            it.decoding_param = self._decode_param_key(toW, toH, it.file_data, False, dpr)
+            it._decoding = self.read_task.AddQImageTask(it._buf, dpr, toW, toH, Qt.IgnoreAspectRatio, callBack=self._on_loaded, backParam=(it.index, False, gen, decodeSeq))
         elif it.is_need_waifu2x:
             size = self._decode_target_size(it)
             toW, toH = self._get_decode_to_size(size, it.waifu_file_data)
-            it.decoding_param = QSizeF(toW, toH)
-            it._decoding = self.read_task.AddQImageTask(it.waifu_file_data.data, self.devicePixelRatioF(), toW, toH, Qt.IgnoreAspectRatio,
+            it.decoding_param = self._decode_param_key(toW, toH, it.waifu_file_data, True, dpr)
+            it._decoding = self.read_task.AddQImageTask(it.waifu_file_data.data, dpr, toW, toH, Qt.IgnoreAspectRatio,
                                          callBack=self._on_loaded, backParam=(it.index, True, gen, decodeSeq))
         else:
             size = self._decode_target_size(it)
             toW, toH = self._get_decode_to_size(size, it.file_data)
-            it.decoding_param = QSizeF(toW, toH)
-            it._decoding = self.read_task.AddQImageTask(it._buf, self.devicePixelRatioF(), toW, toH, Qt.IgnoreAspectRatio, callBack=self._on_loaded, backParam=(it.index, False, gen, decodeSeq))
+            it.decoding_param = self._decode_param_key(toW, toH, it.file_data, False, dpr)
+            it._decoding = self.read_task.AddQImageTask(it._buf, dpr, toW, toH, Qt.IgnoreAspectRatio, callBack=self._on_loaded, backParam=(it.index, False, gen, decodeSeq))
 
         Log.Info(f"Start decode, index{it.index}, is_force:{isForce}, is_waifu:{it.is_need_waifu2x}, task:{it._decoding}")
 
@@ -3135,10 +3411,8 @@ class ReadNewGraphics(QGraphicsView):
         )
 
     def _visible_spin_items(self, vis=None):
-        if not self._items:
+        if not self._items or not self.isVisible():
             return []
-        if not self.isVisible():
-            return [it for it in self._items if self._item_needs_spin(it)]
         if ReadMode.isScroll(self._mode):
             indices = self.visible_indices() if vis is None else vis
             return [
@@ -3445,18 +3719,23 @@ class ReadNewGraphics(QGraphicsView):
 
         Log.Info(f"finish decode, index{index}, size:{img.size()}, is_waifu:{isWaifu2x}")
         item._progress = None
-        item._decoding = None
         item._pending_decode = False
         item._cur_is_waifu2x_px = isWaifu2x
         # 注意：静态图压缩字节 _buf **不释放**。位图会被 _trim_pixmaps 按预算回收，
         # 回收后靠这份字节重新解码（不用重新下载）；动图则在 _on_animated 中转存进 _raw 并释放 file_data。
-
-        if not item._size_known:
-            self._correct_len(item, QSize(img.width(), img.height()))    # 探测也没拿到过的最后兜底
-        # QPixmap 只在主线程创建（严格模式，跨平台零风险）；
-        # dpr 已设在 QImage 上，fromImage 会保留
-
+        # QPixmap 只在主线程创建（严格模式，跨平台零风险）；dpr 已设在 QImage 上，fromImage 会保留。
+        # 先安装位图并在 _correct_len 期间保留 _decoding 占位，避免 _correct_len -> _load_visible
+        # 将同一张图重复派发二次解码任务。
         item.pixmap = QPixmap.fromImage(img)
+        prev_finishing = getattr(self, "_finishing_decode_item", None)
+        self._finishing_decode_item = item
+        try:
+            if not item._size_known:
+                self._correct_len(item, QSize(img.width(), img.height()))    # 探测也没拿到过的最后兜底
+        finally:
+            self._finishing_decode_item = prev_finishing
+            item._decoding = None
+
         item.update()                        # 只请求重绘，几何不动 -> 无跳动
         if item.isAnima and item._buf:
             self._on_animated(item, item._size, item._buf)
@@ -3536,18 +3815,43 @@ class ReadNewGraphics(QGraphicsView):
         f = 0.0 if old_len <= 1e-6 else (s0 - item._s) / old_len
         f = min(1.0, max(0.0, f))
         comp = delta * f
+        new_hi = max(0.0, self._total - self._viewport_len())
+        moving = self._scroller.is_moving()
+        stick_end = (
+            not self._initial_hold
+            and self._pending_scroll_s is None
+            and not self._scroller.is_end_tracking()
+            and not moving
+            and self._anchoring
+            and self._was_at_end
+        )
         self._correcting_len = True
         try:
             self._update_scene_rect()
-            if abs(comp) >= min_step:  # 不到半个设备像素：无感知，不折腾滚动条
-                self._set_scroll_min_s(s0 + comp)
-                # 同步滚动器的内部位置（自动滚动的 _auto_pos / 动画目标），
-                # 否则下个 tick 会把滚动条拉回旧值 -> 内容回跳一下再前进（粘连感）
-                self._scroller.on_viewport_shifted(comp)
+            if self._initial_hold:
+                self._align_initial_target()
+            elif self._pending_scroll_s is not None:
+                self._apply_pending_scroll()
+            elif stick_end:
+                self._set_scroll_min_s(new_hi)
+                self._scroller.sync_position(self._scroll_min_s())
+            else:
+                target_s = max(0.0, min(new_hi, s0 + comp))
+                if abs(target_s - s0) >= min_step:  # 不到半个设备像素：无感知，不折腾滚动条
+                    self._set_scroll_min_s(target_s)
+                    # 同步滚动器的内部位置（自动滚动/惯性/动画目标），
+                    # 否则下个 tick 会把滚动条拉回旧值 -> 内容回跳一下再前进
+                    self._scroller.on_viewport_shifted(target_s - s0)
+                else:
+                    actual_s = self._scroll_min_s()
+                    if abs(actual_s - s0) >= min_step:
+                        self._scroller.on_viewport_shifted(actual_s - s0)
+                if self._scroller.is_end_tracking():
+                    self._scroller.retarget_end()
         finally:
             self._correcting_len = False
-        self._on_range_changed()
         self._was_at_end = self._at_end()
+        self._load_visible()
 
     # ================ 事件 ================
 
@@ -3572,7 +3876,30 @@ class ReadNewGraphics(QGraphicsView):
         else:
             # 横排模式：竖滚轮和触控板横向手势都映射到阅读方向
             d = ad.y() if abs(ad.y()) >= abs(ad.x()) else -ad.x()
+        phase = ev.phase() if hasattr(ev, "phase") else Qt.ScrollPhase.NoScrollPhase
+        # 拖动和松手惯性共用一组位置采样。拖动期间不另起滚轮动画，
+        # 也不让零增量的触控板结束事件重置等宽拖动的翻页锁。
+        if not (ev.modifiers() & Qt.ControlModifier) and (
+                getattr(self, "_dragging", False) or getattr(self, "_sw_drag_pos", None) is not None):
+            ev.accept()
+            return
+        paged = self._mode != ReadMode.Samewight and not ReadMode.isScroll(self._mode)
+        if paged and phase == Qt.ScrollPhase.ScrollBegin:
+            self._page_gesture_consumed = False
+            self._page_wheel_accum = 0.0
         if d == 0 and px == 0:
+            if phase == Qt.ScrollPhase.ScrollEnd:
+                if paged:
+                    self._page_gesture_consumed = False
+                    self._page_wheel_accum = 0.0
+                if ReadMode.isScroll(self._mode) and hasattr(self._scroller, "end_pixel_scroll"):
+                    self._scroller.end_pixel_scroll()
+                if self._mode == ReadMode.Samewight:
+                    self._reset_sw_gesture()
+                self._edge_px_accum = 0.0
+                ev.accept()
+            elif phase == Qt.ScrollPhase.ScrollBegin and self._mode == ReadMode.Samewight:
+                self._reset_sw_gesture()
             return
         # Ctrl+滚轮：缩放（以光标为锚点），优先于滚动/翻页
         if ev.modifiers() & Qt.ControlModifier:
@@ -3585,19 +3912,22 @@ class ReadNewGraphics(QGraphicsView):
         at_start, at_end = self._at_content_start(), self._at_content_end()
         effective = px if px != 0 else d
         forward = -effective > 0      # 滚轮向下 = 往阅读方向（最后面）前进
+        sw_flipped_locked = False
         if self._mode == ReadMode.Samewight:
             if px != 0:
-                self._scroll_or_flip_page(-float(px))
+                sw_flipped_locked = self._sw_scroll_pixel(-float(px), phase)
             else:
                 # 单页等宽：优先使用「手动滚动（像素）」设置，未设置则按视口 1/6
                 cfg_step = float(Setting.ScrollInitSpeed.value or 0)
                 step = cfg_step if cfg_step > 0 else max(60.0, self._page_axis_len() / 6.0)
                 self._sw_scroll_by(-d / 120.0 * step)   # 滚轮向下 = 前进
 
-        elif not ReadMode.isScroll(self._mode):
+        elif paged:
             # 页模式：滚轮一格 = 翻一页（带滑动动画；拖拽中忽略滚轮）。
             # 高精度滚轮/触控板每次角度增量可能小于 120，用累积器合并后再翻页。
-            if not self._page_dragging:
+            phased = phase != Qt.ScrollPhase.NoScrollPhase
+            consumed = phased and self._page_gesture_consumed
+            if not self._page_dragging and not consumed and phase != Qt.ScrollPhase.ScrollMomentum:
                 step_units = (-d / 120.0) if d != 0 else (-px / 60.0)
                 if (not self._page_wheel_clock.isValid()
                         or self._page_wheel_clock.elapsed() > 250
@@ -3607,9 +3937,18 @@ class ReadNewGraphics(QGraphicsView):
                 self._page_wheel_accum += step_units
                 n = int(math.trunc(self._page_wheel_accum))
                 if n != 0:
-                    self._page_wheel_accum -= n
+                    if phased:
+                        # 同一手势只消费一次翻页或章节越界，不能用尾部惯性切章。
+                        self._page_gesture_consumed = True
+                        self._page_wheel_accum = 0.0
+                        n = 1 if n > 0 else -1
+                    else:
+                        self._page_wheel_accum -= n
                     self._flip_page(max(-3, min(3, n)))
                     self._note_edge_scroll(n > 0, at_start, at_end)
+            if phase == Qt.ScrollPhase.ScrollEnd:
+                self._page_gesture_consumed = False
+                self._page_wheel_accum = 0.0
             ev.accept()
             return
         else:
@@ -3629,8 +3968,11 @@ class ReadNewGraphics(QGraphicsView):
         # 到顶/到底后继续往外滚 -> 累加，够次数发 scrolledPastStart/End
         if not self._page_dragging:      # 页模式拖拽中滚轮被忽略，不参与计数
             if px != 0:
-                # 触控板高频小位移事件按像素阈值（每 120px 等效滚轮一格）折算，防止蹭到底 50ms 误切章
-                if (forward and at_end) or ((not forward) and at_start):
+                # 已消费过翻页的同一手势或触控板惯性阶段只允许页内移动，不累计章节越界也不触发切章
+                if sw_flipped_locked or phase == Qt.ScrollPhase.ScrollMomentum:
+                    self._edge_px_accum = 0.0
+                elif (forward and at_end) or ((not forward) and at_start):
+                    # 触控板高频小位移事件按像素阈值（每 120px 等效滚轮一格）折算，防止蹭到底 50ms 误切章
                     if (not self._edge_px_clock.isValid()
                             or self._edge_px_clock.elapsed() > 350
                             or self._edge_px_accum * (-px) < 0):
@@ -3643,6 +3985,8 @@ class ReadNewGraphics(QGraphicsView):
                 else:
                     self._edge_px_accum = 0.0
                     self._reset_edge_counts()
+                if phase == Qt.ScrollPhase.ScrollEnd:
+                    self._edge_px_accum = 0.0
             else:
                 self._edge_px_accum = 0.0
                 self._note_edge_scroll(forward, at_start, at_end)
@@ -3758,6 +4102,7 @@ class ReadNewGraphics(QGraphicsView):
                     # 单页等宽：拖拽 = 页内滚动（内容跟手，松手带惯性）
                     self._sw_anim.stop()
                     self._sw_kinetic.stop()
+                    self._reset_sw_gesture()
                     self._sw_drag_samples = []
                     self._sw_drag_pos = ev.position()
                     self._sw_clock.start()
@@ -3784,17 +4129,18 @@ class ReadNewGraphics(QGraphicsView):
             ev.accept()
             return
         if self._sw_drag_pos is not None:
-            # 单页等宽：拖拽滚动当前页（内容跟手），同时采样轨迹供松手测速
+            # 单页等宽：拖拽滚动当前页（内容跟手），先限制到本页边界，已在边界拖过阈值才翻一页
             p = ev.position()
             rdx, rdy = self._reading_dir_vec()
             d = (p.x() - self._sw_drag_pos.x()) * rdx + (p.y() - self._sw_drag_pos.y()) * rdy
             self._sw_drag_pos = p
-            self._scroll_or_flip_page(-d)
-            t = float(self._sw_clock.elapsed())
-            self._sw_drag_samples.append((t, self._page_scroll))
-            while len(self._sw_drag_samples) > 2 and \
-                    t - self._sw_drag_samples[0][0] > 120:
-                self._sw_drag_samples.pop(0)
+            self._sw_scroll_bounded(-d, allow_flip=True)
+            if not self._sw_gesture_flipped:
+                t = float(self._sw_clock.elapsed())
+                self._sw_drag_samples.append((t, self._page_scroll))
+                while len(self._sw_drag_samples) > 2 and \
+                        t - self._sw_drag_samples[0][0] > 120:
+                    self._sw_drag_samples.pop(0)
             ev.accept()
             return
         if self._page_dragging:
@@ -3810,10 +4156,12 @@ class ReadNewGraphics(QGraphicsView):
     def mouseReleaseEvent(self, ev):
         if self._sw_drag_pos is not None and ev.button() == Qt.LeftButton:
             self._sw_drag_pos = None
+            flipped_in_drag = self._sw_gesture_flipped
+            self._reset_sw_gesture()
             self.viewport().setCursor(Qt.ArrowCursor)
-            # 松手测速（按当前时刻重新筛选最近 120ms 窗口，按住静止超窗不触发惯性）
+            # 松手测速（按当前时刻重新筛选最近 120ms 窗口，按住静止超窗或本次拖拽已翻页不触发惯性）
             v = 0.0
-            s = self._sw_drag_samples
+            s = [] if flipped_in_drag else self._sw_drag_samples
             if s:
                 now = float(self._sw_clock.elapsed()) if self._sw_clock.isValid() else s[-1][0]
                 recent = [sample for sample in s if now - sample[0] <= self._scroller.SAMPLE_WINDOW]
@@ -3854,15 +4202,37 @@ class ReadNewGraphics(QGraphicsView):
         range、尺寸修正补偿……），位移不到 0.5px 的那些没必要重算加载窗口——
         可见集合/预取窗口都不可能在这个尺度上变化。真正需要刷新时（跳转/切
         模式/追加图片）都是直接调 _load_visible()，不经过这里。"""
-        super().scrollContentsBy(dx, dy)
+        need_full = False
         if not self._opengl:
             dpr = self.devicePixelRatioF() or 1.0
-            if ((dx and abs((dx * dpr) - round(dx * dpr)) > 1e-6)
+            sub = float(getattr(self, "_sub", 0.0) or 0.0)
+            last_sub = float(getattr(self, "_last_scroll_sub", 0.0) or 0.0)
+            sub_changed = abs(sub - last_sub) > 1e-9
+            self._last_scroll_sub = sub
+            if (sub_changed
+                    or (dx and abs((dx * dpr) - round(dx * dpr)) > 1e-6)
                     or (dy and abs((dy * dpr) - round(dy * dpr)) > 1e-6)):
-                # Windows 小数 DPI（125%/150%/175%）下，QWindowsBackingStore::scroll
-                # 会按 qRound(dy*dpr) 搬运已有区域，与 ReadNewGraphicsItem.paint 实际
-                # 渲染的物理坐标相差 ±1px，导致图内横裂/颤抖；强制整视口重绘对齐。
-                self.viewport().update()
+                # Windows 小数 DPI（125%/150%/175%）或亚像素偏移变化时，本帧需要整视口重绘对齐；
+                # 提前切换 FullViewportUpdate 避免 QGraphicsView 先对整个软件后备缓冲做搬运再丢弃重画。
+                need_full = True
+
+        prev_update_mode = None
+        can_switch_mode = hasattr(self, "viewportUpdateMode") and hasattr(self, "setViewportUpdateMode")
+        if need_full and can_switch_mode:
+            try:
+                cur_mode = self.viewportUpdateMode()
+                if cur_mode != QGraphicsView.FullViewportUpdate:
+                    prev_update_mode = cur_mode
+                    self.setViewportUpdateMode(QGraphicsView.FullViewportUpdate)
+            except RuntimeError:
+                prev_update_mode = None
+        try:
+            super().scrollContentsBy(dx, dy)
+        finally:
+            if prev_update_mode is not None:
+                self.setViewportUpdateMode(prev_update_mode)
+        if need_full and prev_update_mode is None and self.viewport() is not None:
+            self.viewport().update()
         if self._correcting_len:
             return
         self._was_at_end = self._at_end()   # 记录是否贴末端，rangeChanged 锚点要用
@@ -3873,10 +4243,29 @@ class ReadNewGraphics(QGraphicsView):
         if self._cur_idx != prev_idx or abs(self._scroll_min_s() - self._last_load_s) >= 16.0:
             self._load_visible()                # 滚到新位置 -> 刷新预下载/预解码
 
+    def event(self, ev):
+        dpr_evt = getattr(QEvent.Type, "DevicePixelRatioChange", None)
+        res = super().event(ev)
+        if dpr_evt is not None and ev is not None and ev.type() == dpr_evt:
+            self._update_cross()
+            self._decode_refresh.start()
+            if not ReadMode.isScroll(self._mode):
+                self._show_page(self._page, 0)
+            elif self._items:
+                if self._initial_hold:
+                    self._relayout_all()
+                    self._align_initial_target()
+                else:
+                    self._relayout_keep_anchor()
+            if self.viewport() is not None:
+                self.viewport().update()
+        return res
+
     def hideEvent(self, ev):
-        """窗口隐藏/最小化：暂停动图与活跃滚动定时器，避免后台空转。"""
+        """窗口隐藏/最小化：暂停动图与活跃滚动/自动翻页定时器，避免后台空转。"""
         super().hideEvent(ev)
         self._scroller.stop()
+        self._stop_page_auto()
         self._spin_timer.stop()
         self._cancel_page_gestures(commit_anim=False)
         self._pause_all_animations()
@@ -3921,11 +4310,13 @@ class ReadNewGraphics(QGraphicsView):
         old_cross = self._cross         # super 之后视口已是新尺寸，先记旧值
         super().resizeEvent(ev)
         self._update_cross()            # 视口变了 cross 要重算
+        # 尺寸连续调整期间先启动防抖定时器再重排/刷新可见区：已有占位图或有在途任务的项目
+        # 等尺寸稳定 180ms 后再统一重解，避免每次 resizeEvent 密集取消与重派；无占位图的新入屏项仍立即解码。
+        self._decode_refresh.start()
         if not ReadMode.isScroll(self._mode):
             # 页模式：槽位随视口变化，重摆当前页（终止进行中的拖拽/动画）
             self._cancel_page_gestures()
             self._show_page(self._page, 0)
-            self._decode_refresh.start()
             return
         if abs(old_cross - self._cross) >= 1:
             # cross 变了：所有图按新尺寸重排。用锚点保持阅读位置——沿用旧的
@@ -3937,8 +4328,6 @@ class ReadNewGraphics(QGraphicsView):
                 self._relayout_keep_anchor()
         else:
             self._load_visible()
-        # 尺寸稳定后重解：放大 -> 重下更清晰的；缩小 -> 缩回 1:1（省内存 + 快路径）
-        self._decode_refresh.start()
 
     def after_index_change(self, index):
         if self._first_show:
@@ -4143,8 +4532,8 @@ class ReadNewGraphics(QGraphicsView):
             self.qtTool.switchDouble.setChecked(self._is_cover_mode)
         self._page_pan = QPointF(0.0, 0.0)
         self._cancel_page_gestures()
-        self._show_page(self._page_of_index(max(0, idx)), 0)
         self._decode_refresh.start()
+        self._show_page(self._page_of_index(max(0, idx)), 0)
 
     def _get_item_scroll_len(self):
         if self._cur_idx >= len(self._items) or self._cur_idx < 0:
@@ -4266,7 +4655,9 @@ class ReadNewGraphics(QGraphicsView):
         self._session_gen += 1
         self._reset_edge_counts()     # 跳转后重新算"到顶/到底"的连续次数
         self._page_wheel_accum = 0.0
+        self._page_gesture_consumed = False
         self._edge_px_accum = 0.0
+        self._reset_sw_gesture()
         self._pending_scroll_s = None
         self._mode_switch_gen += 1
         self._scroller.stop()

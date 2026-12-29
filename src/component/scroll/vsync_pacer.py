@@ -1,4 +1,6 @@
+from collections import deque
 import ctypes
+import math
 import sys
 import threading
 import time
@@ -72,6 +74,7 @@ class DwmVsyncPacer(QObject):
         super().__init__()
         self._lock = threading.Lock()
         self._subscribers = {}  # id(sub) -> weakref.ref(sub)
+        self._errorLogState = {}  # subKey -> [sig, lastLogNs, suppressedCount]
         self._activeEvent = threading.Event()
         self._stop = False
         self._pending = False
@@ -132,6 +135,7 @@ class DwmVsyncPacer(QObject):
     def _OnSubscriberGone(self, subKey: int) -> None:
         with self._lock:
             self._subscribers.pop(subKey, None)
+            self._errorLogState.pop(subKey, None)
             if not self._subscribers:
                 self._activeEvent.clear()
 
@@ -139,6 +143,7 @@ class DwmVsyncPacer(QObject):
         subKey = id(subscriber)
         with self._lock:
             self._subscribers.pop(subKey, None)
+            self._errorLogState.pop(subKey, None)
             if not self._subscribers:
                 self._activeEvent.clear()
 
@@ -147,6 +152,7 @@ class DwmVsyncPacer(QObject):
         self._available = False
         with self._lock:
             self._subscribers.clear()
+            self._errorLogState.clear()
         self._activeEvent.set()
 
     def _Loop(self) -> None:
@@ -205,19 +211,36 @@ class DwmVsyncPacer(QObject):
                 continue
             try:
                 sub._OnVsyncTick(nowNs)
+                self._errorLogState.pop(subKey, None)
             except Exception as err:
                 if not _IsSubscriberAlive(sub):
                     dead.append(subKey)
                 else:
-                    try:
-                        from tools.log import Log
-                        Log.Error(err)
-                    except Exception:
-                        pass
+                    sig = (type(err), str(err))
+                    state = self._errorLogState.get(subKey)
+                    shouldLog = (
+                        state is None
+                        or state[0] != sig
+                        or (nowNs - state[1]) >= 1_000_000_000
+                    )
+                    if shouldLog:
+                        suppressed = state[2] if (state is not None and state[0] == sig) else 0
+                        self._errorLogState[subKey] = [sig, nowNs, 0]
+                        try:
+                            from tools.log import Log
+                            if suppressed > 0:
+                                Log.Error(f"{err} (suppressed {suppressed} repeated VSync callback errors)")
+                            else:
+                                Log.Error(err)
+                        except Exception:
+                            pass
+                    else:
+                        state[2] += 1
         if dead:
             with self._lock:
                 for subKey in dead:
                     self._subscribers.pop(subKey, None)
+                    self._errorLogState.pop(subKey, None)
                 if not self._subscribers:
                     self._activeEvent.clear()
 
@@ -260,11 +283,18 @@ class VsyncTicker(QObject):
         self._usingVsync = False
         self._lastNs = 0
         self._startNs = 0
+        self._lastPeriod = 0.0
         self._snapResidual = 0.0
+        self._carryResidual = 0.0
         self._snapUnlocked = False
         self._mismatchStreak = 0
         self._mismatchSign = 0
+        self._unlockedSameSignStreak = 0
+        self._biasStreak = 0
+        self._biasSign = 0
         self._matchStreak = 0
+        self._matchErrSum = 0.0
+        self._errWindow = deque(maxlen=16)
 
         self._timer = QTimer(self)
         self._timer.setTimerType(Qt.TimerType.PreciseTimer)
@@ -301,11 +331,61 @@ class VsyncTicker(QObject):
         return intervalMs
 
     def _ResetSnapState(self) -> None:
+        self._lastPeriod = 0.0
         self._snapResidual = 0.0
+        self._carryResidual = 0.0
         self._snapUnlocked = False
         self._mismatchStreak = 0
         self._mismatchSign = 0
+        self._unlockedSameSignStreak = 0
+        self._biasStreak = 0
+        self._biasSign = 0
         self._matchStreak = 0
+        self._matchErrSum = 0.0
+        self._errWindow.clear()
+
+    def _BleedResidual(self, maxBleed: float) -> float:
+        if abs(self._snapResidual) <= maxBleed:
+            bleed = self._snapResidual
+            self._snapResidual = 0.0
+        else:
+            bleed = math.copysign(maxBleed, self._snapResidual)
+            self._snapResidual -= bleed
+        return bleed
+
+    def _BleedSigned(
+        self,
+        residualAttr: str,
+        rawErr: float,
+        period: float,
+        maxBleed: float,
+        allowSustainedFloor: bool = False,
+    ) -> float:
+        """带方向约束的余差释放：反向误差优先抵扣，同向误差限制总偏移不超过 8% 周期，
+        防止 240Hz 成对延迟叠加同向余差后放大单步抖动，同时保留持续频偏下的长期时间精度。"""
+        residual = getattr(self, residualAttr)
+        if abs(residual) <= 1e-12:
+            setattr(self, residualAttr, 0.0)
+            return 0.0
+        if rawErr * residual < 0.0:
+            allow = min(abs(residual), max(maxBleed, abs(rawErr)))
+        else:
+            headroom = max(0.0, 0.08 * period - abs(rawErr))
+            if headroom > 0.0:
+                allow = min(maxBleed, headroom)
+            elif allowSustainedFloor and self._unlockedSameSignStreak >= 4:
+                allow = min(maxBleed, 0.015 * period)
+            else:
+                allow = 0.0
+        if allow <= 0.0:
+            return 0.0
+        if abs(residual) <= allow:
+            bleed = residual
+            setattr(self, residualAttr, 0.0)
+        else:
+            bleed = math.copysign(allow, residual)
+            setattr(self, residualAttr, residual - bleed)
+        return bleed
 
     def start(self) -> None:
         if self._active:
@@ -359,6 +439,7 @@ class VsyncTicker(QObject):
             dt = min(self._dtMax, period)
             self._lastNs = nowNs
             self._ResetSnapState()
+            self._lastPeriod = period
             self._InvokeCallback(dt)
             return
 
@@ -369,26 +450,75 @@ class VsyncTicker(QObject):
         self._lastNs = nowNs
 
         if rawDt >= self._dtMax:
-            self._snapResidual = 0.0
-            self._mismatchStreak = 0
-            self._mismatchSign = 0
-            self._matchStreak = 0
+            self._ResetSnapState()
+            self._lastPeriod = period
             self._InvokeCallback(self._dtMax)
             return
 
+        if self._lastPeriod > 0.0 and abs(period - self._lastPeriod) > 0.01 * self._lastPeriod:
+            # 跨屏/刷新率切换：清空旧周期误差统计，将旧周期遗留余差转入限速消化通道，
+            # 防止旧余差参与新周期的帧数判定而把高刷首步放大到近两倍。
+            self._carryResidual = max(
+                -self._dtMax,
+                min(self._dtMax, self._carryResidual + self._snapResidual),
+            )
+            self._snapResidual = 0.0
+            self._snapUnlocked = False
+            self._mismatchStreak = 0
+            self._mismatchSign = 0
+            self._unlockedSameSignStreak = 0
+            self._biasStreak = 0
+            self._biasSign = 0
+            self._matchStreak = 0
+            self._matchErrSum = 0.0
+            self._errWindow.clear()
+            self._lastPeriod = period
+        elif self._lastPeriod <= 0.0:
+            self._lastPeriod = period
+
         nearestFrames = max(1, int(round(rawDt / period)))
         rawErr = rawDt - nearestFrames * period
+        self._errWindow.append(rawErr / nearestFrames)
 
         if self._snapUnlocked:
-            dt = min(self._dtMax, max(0.001, rawDt + self._snapResidual))
-            self._snapResidual = 0.0
+            if abs(rawErr) > 0.08 * period:
+                uSign = 1 if rawErr > 0 else -1
+                if uSign == self._mismatchSign:
+                    self._unlockedSameSignStreak += 1
+                else:
+                    self._mismatchSign = uSign
+                    self._unlockedSameSignStreak = 1
+            else:
+                self._unlockedSameSignStreak = 0
+            # 逐步平滑释放解锁前累积的余差，避免单步出现大幅跳变，同时保持长期累计时间精确
+            bleed = self._BleedSigned("_snapResidual", rawErr, period, 0.05 * period, allowSustainedFloor=True)
+            dt = min(self._dtMax, max(0.001, rawDt + bleed))
+            if abs(self._carryResidual) > 1e-12:
+                carryBleed = self._BleedSigned(
+                    "_carryResidual",
+                    dt - nearestFrames * period,
+                    period,
+                    0.05 * period,
+                    allowSustainedFloor=True,
+                )
+                dt = min(self._dtMax, max(0.001, dt + carryBleed))
             if abs(rawErr) <= 0.08 * period:
                 self._matchStreak += 1
-                if self._matchStreak >= 6:
-                    self._snapUnlocked = False
-                    self._mismatchStreak = 0
-                    self._mismatchSign = 0
-                    self._matchStreak = 0
+                if self._matchStreak >= 16 and len(self._errWindow) >= 16:
+                    meanErr = sum(self._errWindow) / len(self._errWindow)
+                    if abs(meanErr) <= 0.003 * period:
+                        self._snapUnlocked = False
+                        self._mismatchStreak = 0
+                        self._mismatchSign = 0
+                        self._unlockedSameSignStreak = 0
+                        self._biasStreak = 0
+                        self._biasSign = 0
+                        self._matchStreak = 0
+                        self._matchErrSum = 0.0
+                        self._errWindow.clear()
+                    else:
+                        # 存在持续小幅频率失配（含叠加唤醒抖动），保持解锁避免周期性重锁抖动
+                        self._matchStreak = 0
             else:
                 self._matchStreak = 0
             self._InvokeCallback(dt)
@@ -396,7 +526,8 @@ class VsyncTicker(QObject):
 
         # 吸收 DwmFlush 线程唤醒 ±0.5ms 系统调度抖动并保留余差：
         # 零均值抖动下锁定精确刷新周期倍，防止收尾阶段 1px 步长撕成 0/2px 颤抖；
-        # 若出现持续单向失配（混刷多屏 / VRR / 刷新率漂移），释放余差并退出吸附，确保长期速度与单调时钟一致。
+        # 若出现持续单向失配（含大幅跨屏、小幅失配叠加交替抖动、极小频偏如 119.88Hz），
+        # 通过短窗口均值识别并全分支限制单步余差释放上限，杜绝周期性大步长跳变。
         effectiveDt = rawDt + self._snapResidual
         frames = int(round(effectiveDt / period))
         effErr = effectiveDt - frames * period
@@ -412,7 +543,35 @@ class VsyncTicker(QObject):
             self._mismatchStreak = 0
             self._mismatchSign = 0
 
-        if frames >= 1 and abs(effErr) <= 0.25 * period and self._mismatchStreak < 3:
+        if abs(rawErr) > 0.004 * period:
+            bSign = 1 if rawErr > 0 else -1
+            if bSign == self._biasSign:
+                self._biasStreak += 1
+            else:
+                self._biasSign = bSign
+                self._biasStreak = 1
+        else:
+            self._biasStreak = 0
+            self._biasSign = 0
+
+        windowBias = False
+        if len(self._errWindow) >= 16:
+            winMean = sum(self._errWindow) / len(self._errWindow)
+            if (
+                abs(winMean) > 0.004 * period
+                and abs(self._snapResidual) >= 0.08 * period
+                and (winMean * self._snapResidual > 0.0)
+            ):
+                windowBias = True
+
+        if self._mismatchStreak >= 2 or self._biasStreak >= 6 or windowBias:
+            self._snapUnlocked = True
+            self._unlockedSameSignStreak = self._mismatchStreak
+            self._matchStreak = 0
+            self._matchErrSum = 0.0
+            bleed = self._BleedSigned("_snapResidual", rawErr, period, 0.05 * period, allowSustainedFloor=True)
+            dt = min(self._dtMax, max(0.001, rawDt + bleed))
+        elif frames >= 1 and abs(effErr) <= 0.18 * period:
             snapped = frames * period
             if snapped > self._dtMax:
                 dt = self._dtMax
@@ -420,12 +579,25 @@ class VsyncTicker(QObject):
             else:
                 dt = snapped
                 self._snapResidual = effErr
+        elif frames >= 1 and abs(rawErr) <= 0.08 * period:
+            # 极小频偏（如 120 vs 119.88Hz）或窗口尚未满时的缓慢余差漂移：
+            # 分次释放 <=4% 周期的余差，保持长期时间准确且不出现 >10% 异常步长
+            bleed = math.copysign(min(abs(effErr), 0.04 * period), effErr)
+            dt = min(self._dtMax, max(0.001, frames * period + bleed))
+            self._snapResidual = effErr - bleed
         else:
-            dt = min(self._dtMax, max(0.001, effectiveDt))
-            self._snapResidual = 0.0
-            if self._mismatchStreak >= 2:
-                self._snapUnlocked = True
-                self._matchStreak = 0
+            bleed = self._BleedSigned("_snapResidual", rawErr, period, 0.05 * period, allowSustainedFloor=False)
+            dt = min(self._dtMax, max(0.001, rawDt + bleed))
+
+        if abs(self._carryResidual) > 1e-12:
+            carryBleed = self._BleedSigned(
+                "_carryResidual",
+                dt - nearestFrames * period,
+                period,
+                0.05 * period,
+                allowSustainedFloor=True,
+            )
+            dt = min(self._dtMax, max(0.001, dt + carryBleed))
 
         self._InvokeCallback(dt)
 

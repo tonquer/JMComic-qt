@@ -156,13 +156,32 @@ class SmoothScrollBar(QScrollBar):
             if nextVal != self.value():
                 QScrollBar.setValue(self, nextVal)
 
+    def _SnapEpsilon(self) -> float:
+        vp = self._GetSubPixelViewport()
+        if vp is not None:
+            try:
+                dpr = float(vp.devicePixelRatioF() or 1.0)
+                if dpr > 1.0 + 1e-6:
+                    return min(self.SNAP_EPSILON, 0.5 / dpr)
+            except RuntimeError:
+                pass
+        return self.SNAP_EPSILON
+
     def setValue(self, value):
         target = max(self.minimum(), min(self.maximum(), int(round(value))))
+        snapEps = self._SnapEpsilon()
         isAnimating = self.__ticker.isActive()
-        if target == self.value() and (not isAnimating or abs(self.__currentPos - target) <= self.SNAP_EPSILON):
+        atTarget = (
+            target == self.value()
+            and abs(self._subOffset) <= 1e-9
+            and (not isAnimating or abs(self.__currentPos - target) <= snapEps)
+        )
+        if atTarget:
             self._StopDriver()
             self.__value = target
             self.__currentPos = float(target)
+            if target == self.maximum() and value >= self.maximum():
+                self.MoveEvent.emit()
             return
         if not self.isVisible():
             self._StopDriver()
@@ -171,24 +190,37 @@ class SmoothScrollBar(QScrollBar):
             self.__currentPos = float(self.__value)
             self.MoveEvent.emit()
             return
-        self.MoveEvent.emit()
+        # 先更新滚动目标，再按实时 ticker 状态启动动画，避免在目标未更新前触发分页回调吞掉反向输入
         self.__endValue = float(target)
         self.__value = target
-        if not isAnimating:
-            self.__currentPos = float(self.value())
+        if not self.__ticker.isActive():
+            self.__currentPos = float(self.value()) + self._subOffset
             self.__ticker.start()
 
     def ScrollValue(self, value):
         if not self.__ticker.isActive():
-            self.__value = self.value()
+            self.__value = float(self.value()) + self._subOffset
         else:
             rem = self.__endValue - self.__currentPos
             # 反向输入时取消尚未走完的原方向距离，避免反向滚动仍继续向前滑的延迟感
             if rem * value < 0.0:
                 self.__value = self.__currentPos
-        self.__value += value
-        self.__value = max(self.minimum(), self.__value)
-        self.__value = min(self.maximum(), self.__value)
+        rawNext = self.__value + value
+        clamped = max(self.minimum(), min(self.maximum(), rawNext))
+        self.__value = clamped
+        # 已静止贴底且继续向下输入时才直接触发分页通知；未到物理终点或反向输入只更新动画目标
+        if (
+            value > 0
+            and clamped == self.maximum()
+            and self.value() == self.maximum()
+            and abs(self._subOffset) <= 1e-9
+            and (not self.__ticker.isActive() or abs(self.__currentPos - self.maximum()) <= self._SnapEpsilon())
+        ):
+            self._StopDriver()
+            self.__value = self.maximum()
+            self.__currentPos = float(self.maximum())
+            self.MoveEvent.emit()
+            return
         self.setValue(self.__value)
 
     def ScrollTo(self, value):

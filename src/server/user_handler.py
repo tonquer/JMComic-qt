@@ -16,6 +16,7 @@ from config.setting import Setting
 from task.qt_task import TaskBase
 from server import req
 from task.task_cache import TaskCache
+from tools.jm_crypto import JmCryptoTool
 from tools.status import Status
 from tools.log import Log
 from tools.str import Str
@@ -1350,8 +1351,9 @@ class GetJmServerHandler(object):
         try:
             if task.status != Status.Ok:
                 return
-            from jmcomic import JmCryptoTool
-            raw = JmCryptoTool.decode_resp_data(task.res.raw.content, '', 'diosfjckwpqpdfjkvnqQjsik')
+            raw = JmCryptoTool.decode_resp_data(
+                task.res.raw.content, '', JmCryptoTool.API_DOMAIN_SERVER_SECRET
+            )
             v = json.loads(raw)
             data["st"] = Status.Ok
             data["data"] = v

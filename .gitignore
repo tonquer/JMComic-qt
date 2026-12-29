@@ -148,3 +148,4 @@ test/__init__.py
 data/
 /dev
 codegraph.json
+/old

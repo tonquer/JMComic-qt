@@ -54,9 +54,10 @@ class JmSlicesAndNoPilTests(unittest.TestCase):
             self.assertTrue(os.path.isfile(dst))
             self.assertGreater(os.path.getsize(dst), 20)
 
-    def test_no_pil_or_task_multi_remaining_in_src(self):
+    def test_no_pil_jmcomic_or_task_multi_remaining_in_src(self):
         src_root = ROOT / "src"
         pil_hits = []
+        jmcomic_hits = []
         multi_hits = []
         for py in src_root.rglob("*.py"):
             txt = py.read_text(encoding="utf-8", errors="ignore")
@@ -71,11 +72,16 @@ class JmSlicesAndNoPilTests(unittest.TestCase):
                     for a in node.names:
                         if a.name == "PIL" or a.name.startswith("PIL."):
                             pil_hits.append(str(py.relative_to(ROOT)))
+                        if a.name == "jmcomic" or a.name.startswith("jmcomic."):
+                            jmcomic_hits.append(str(py.relative_to(ROOT)))
                 elif isinstance(node, ast.ImportFrom):
                     mod = node.module or ""
                     if mod == "PIL" or mod.startswith("PIL."):
                         pil_hits.append(str(py.relative_to(ROOT)))
+                    if mod == "jmcomic" or mod.startswith("jmcomic."):
+                        jmcomic_hits.append(str(py.relative_to(ROOT)))
         self.assertEqual(pil_hits, [], f"PIL still imported in: {pil_hits}")
+        self.assertEqual(jmcomic_hits, [], f"jmcomic still imported in: {jmcomic_hits}")
         self.assertEqual(multi_hits, [], f"TaskMulti still referenced in: {multi_hits}")
 
 

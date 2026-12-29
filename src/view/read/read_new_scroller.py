@@ -1,6 +1,6 @@
 import math
 
-from PySide6.QtCore import QElapsedTimer, QObject, QPointF
+from PySide6.QtCore import QElapsedTimer, QObject, QPointF, QTimer
 
 from component.scroll.vsync_pacer import VsyncTicker
 from view.read.read_enum import ReadMode
@@ -69,6 +69,10 @@ class ReadNewScroller(QObject):
         # ---- 精密触控板像素滚动 ----
         self._pixel_pos = None     # 触控板未量化浮点意图位置
         self._pixel_clock = QElapsedTimer()
+        self._pixel_end_timer = QTimer(self)
+        self._pixel_end_timer.setSingleShot(True)
+        self._pixel_end_timer.setInterval(260)
+        self._pixel_end_timer.timeout.connect(self.end_pixel_scroll)
 
     # ---- 滚轮：VSync 速度连续缓动（可叠加/变向） ----
 
@@ -76,6 +80,7 @@ class ReadNewScroller(QObject):
         """沿阅读方向滚动 d_s（正=往阅读方向前进）。用于滚轮。
         同向连滚在目标值上累加，反向输入则取消旧方向尚未走完的余量以消除延迟感。"""
         view = self._view
+        self._pixel_end_timer.stop()
         self._pixel_pos = None
         cur = view._scroll_min_s()
         running = self._wheel_ticker.isActive()
@@ -93,6 +98,7 @@ class ReadNewScroller(QObject):
     def scroll_to(self, target: float):
         """滚到绝对位置 s=target（自动钳制在内容范围内），带平滑缓动。"""
         view = self._view
+        self._pixel_end_timer.stop()
         self._pixel_pos = None
         lo = 0.0
         hi = max(0.0, view._total - view._viewport_len())
@@ -106,7 +112,7 @@ class ReadNewScroller(QObject):
         view = self._view
         self._wheel_ticker.stop()
         self._kinetic.stop()
-        self.stop_auto()
+        self._stop_auto_only()
         self._to_end = False
         self._drag_pos = None
         self._drag_s = None
@@ -120,6 +126,7 @@ class ReadNewScroller(QObject):
                 or abs(self._pixel_pos - cur) > (1.0 / dpr) + 1e-4):
             self._pixel_pos = cur
         self._pixel_clock.restart()
+        self._pixel_end_timer.start()
 
         hi = max(0.0, view._total - view._viewport_len())
         self._pixel_pos = max(0.0, min(hi, self._pixel_pos + float(d_s)))
@@ -127,6 +134,7 @@ class ReadNewScroller(QObject):
 
     def end_pixel_scroll(self):
         """触控板手势结束：重置累计基准并做静止收尾。"""
+        self._pixel_end_timer.stop()
         self._pixel_pos = None
         self._snap_if_idle()
 
@@ -181,6 +189,20 @@ class ReadNewScroller(QObject):
             self._to_end = False
             self._snap_if_idle()
             return
+
+        if (not getattr(view, "_opengl", False)
+                and dpr > 1.0 + 1e-6
+                and hasattr(view, "_s_to_bar")
+                and abs(target - self._anim_pos) <= (1.0 / dpr) + 1e-6):
+            cur_phys = math.floor(view._s_to_bar(self._anim_pos) * dpr + 0.5)
+            target_phys = math.floor(view._s_to_bar(target) * dpr + 0.5)
+            if cur_phys == target_phys:
+                self._anim_pos = target
+                view._set_scroll_min_s(target)
+                self._wheel_ticker.stop()
+                self._to_end = False
+                self._snap_if_idle()
+                return
 
         view._set_scroll_min_s(self._anim_pos)
 
@@ -260,30 +282,50 @@ class ReadNewScroller(QObject):
         return dx
 
     def _kinetic_tick(self, dt: float):
-        """惯性每帧（VSync 同步）：位置 += 速度×dt，速度指数衰减，撞边界立即停。"""
+        """惯性每帧（VSync 同步）：按指数衰减精确积分计算位移，跨刷新率滑行距离一致，撞边界立即停。"""
         dt_ms = dt * 1000.0
+        v0 = self._vel
+        v_stop = float(self.KINETIC_STOP)
+        if abs(v0) <= v_stop:
+            self._vel = 0.0
+            self._kinetic.stop()
+            self._snap_if_idle()
+            return
+        tau = float(self.KINETIC_TAU)
+        next_v = v0 * math.exp(-dt_ms / tau)
+        if abs(next_v) <= v_stop:
+            step = math.copysign((abs(v0) - v_stop) * tau, v0)
+            reached_stop = True
+        else:
+            step = v0 * tau * (-math.expm1(-dt_ms / tau))
+            reached_stop = False
+
         view = self._view
         lo = 0.0
         hi = max(0.0, view._total - view._viewport_len())
-        nxt = self._kinetic_pos + self._vel * dt_ms
+        nxt = self._kinetic_pos + step
         if nxt <= lo or nxt >= hi:
             self._kinetic_pos = max(lo, min(hi, nxt))
             view._set_scroll_min_s(self._kinetic_pos)
+            self._vel = 0.0
             self._kinetic.stop()
             self._snap_if_idle()
             return
         self._kinetic_pos = nxt
         view._set_scroll_min_s(nxt)
-        self._vel *= math.exp(-dt_ms / self.KINETIC_TAU)
-        if abs(self._vel) < self.KINETIC_STOP:
+        if reached_stop:
+            self._vel = 0.0
             self._kinetic.stop()
             self._snap_if_idle()
+        else:
+            self._vel = next_v
 
     def stop(self):
         """一刀切停掉所有滚动（动画/惯性/自动），拖拽与触控板累计状态也复位。"""
         self._wheel_ticker.stop()
         self._kinetic.stop()
-        self.stop_auto()
+        self._pixel_end_timer.stop()
+        self._stop_auto_only()
         self._to_end = False
         self._drag_pos = None
         self._drag_s = None
@@ -298,49 +340,70 @@ class ReadNewScroller(QObject):
             return
         self._wheel_ticker.stop()
         self._kinetic.stop()
+        self._pixel_end_timer.stop()
         self._pixel_pos = None
         self._auto_speed = float(speed)
         self._auto_pos = self._view._scroll_min_s()
         self._auto.start()
         self._view.autoScrollChanged.emit(True)
 
-    def stop_auto(self):
+    def _stop_auto_only(self) -> bool:
         was = self._auto.isActive()
         self._auto.stop()
         self._auto_speed = 0.0
         if was:
             self._view.autoScrollChanged.emit(False)
-        self._snap_if_idle()
+        return was
+
+    def stop_auto(self):
+        was = self._stop_auto_only()
+        if was:
+            self._snap_if_idle()
 
     def is_auto_scrolling(self) -> bool:
         return self._auto.isActive()
+
+    def is_moving(self) -> bool:
+        if (self._auto.isActive()
+                or self._kinetic.isActive()
+                or self._wheel_ticker.isActive()
+                or self._drag_pos is not None):
+            return True
+        if (self._pixel_pos is not None
+                and self._pixel_clock.isValid()
+                and self._pixel_clock.elapsed() <= 250):
+            return True
+        return False
 
     def sync_position(self, pos: float):
         """重排或外部重定位后按最终可用坐标同步滚动器内部基准，避免下一帧跳回旧位置。"""
         pos = float(pos)
         self._auto_pos = pos
+        self._kinetic_pos = pos
+        self._anim_pos = pos
+        if not self._wheel_ticker.isActive():
+            self._target_s = pos
+        self._pixel_end_timer.stop()
         self._pixel_pos = None
         if self._drag_pos is not None:
             self._drag_s = pos
 
     def on_viewport_shifted(self, d_s: float):
+        hi = max(0.0, self._view._total - self._view._viewport_len())
         if self._drag_pos is not None:
             if self._drag_s is not None:
-                self._drag_s += d_s
+                self._drag_s = max(0.0, min(hi, self._drag_s + d_s))
             self._samples = [(t, s + d_s) for (t, s) in self._samples]
             return
         if self._pixel_pos is not None:
-            self._pixel_pos += d_s
-        self._auto_pos += d_s
-        self._target_s += d_s
-        self._anim_pos += d_s
-        self._kinetic_pos += d_s
+            self._pixel_pos = max(0.0, min(hi, self._pixel_pos + d_s))
+        self._auto_pos = max(0.0, min(hi, self._auto_pos + d_s))
+        self._target_s = max(0.0, min(hi, self._target_s + d_s))
+        self._anim_pos = max(0.0, min(hi, self._anim_pos + d_s))
+        self._kinetic_pos = max(0.0, min(hi, self._kinetic_pos + d_s))
 
     def _snap_if_idle(self):
-        if (not self._auto.isActive()
-                and not self._kinetic.isActive()
-                and not self._wheel_ticker.isActive()
-                and self._drag_pos is None):
+        if not self.is_moving():
             self._view._snap_rest()
 
     def _auto_tick(self, dt: float):
