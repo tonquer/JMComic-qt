@@ -11,7 +11,7 @@ SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from PySide6.QtCore import QEventLoop, QPoint, QPointF, Qt, QTimer
+from PySide6.QtCore import QEvent, QEventLoop, QPoint, QPointF, Qt, QTimer
 from PySide6.QtGui import QColor, QImage, QMouseEvent, QPainter, QPixmap, QWheelEvent
 from PySide6.QtWidgets import (
     QApplication,
@@ -98,7 +98,21 @@ class ComicListScrollSyncTest(unittest.TestCase):
         for i in range(item_count):
             lst.AddBookItem(f"id_{i}", f"Book {i}", "Cat", "")
         _wait(30)
-        self.addCleanup(win.close)
+
+        def _cleanup():
+            try:
+                lst.vScrollBar.Stop()
+            except Exception:
+                pass
+            try:
+                win.close()
+                win.deleteLater()
+            except Exception:
+                pass
+            QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+            QApplication.processEvents()
+
+        self.addCleanup(_cleanup)
         return win, total, sub, lst
 
     def _assert_items_aligned(self, lst: ComicListWidget):
