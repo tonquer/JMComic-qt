@@ -275,8 +275,6 @@ class LoginProxyNewWidget(object):
             self.owner.checkLabel.setVisible(False)
         else:
             self.owner.checkLabel.setVisible(True)
-        # if not self.allApiUrl:
-        #     self.InitJmServer()
         self.CheckDohReq()
 
     def LoadSetting(self):
@@ -445,7 +443,6 @@ class LoginProxyNewWidget(object):
         rawUrls.append(GlobalConfig.ProxyApiDomain2.value)
         rawUrls.append(GlobalConfig.ProxyImgDomain2.value)
         rawUrls.extend(GlobalConfig.ImgAutoUrl.value)
-        rawUrls.append(GlobalConfig.Url.value)
         domains = []
         for rawUrl in rawUrls:
             if not rawUrl:
@@ -565,20 +562,6 @@ class LoginProxyNewWidget(object):
 
     def OpenUrl(self):
         QtOwner().owner.helpView.OpenProxyUrl()
-
-    # def InitJmServer(self):
-    #     self.owner.AddHttpTask(req.GetJmServerReq(), self.InitJmServerBack)
-    #     return
-    #
-    # def InitJmServerBack(self, raw):
-    #     if raw.get("st") == Str.Ok:
-    #         for server in raw.get('data', {}).get("jm3_Server"):
-    #             if not server:
-    #                 continue
-    #             url = server[0]
-    #             self.allApiUrl.append(url)
-    #         self.owner.host_api_domain.SetWordData(self.allApiUrl)
-    #     return
 
     def StartTestIp(self):
         self.owner.testIpButton.setEnabled(False)

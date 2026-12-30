@@ -166,7 +166,7 @@ class DownloadStatus(QtTaskBase):
                 self._dbFlushTimer.start()
 
     def TimeOutHandler(self):
-        downloadNum = max(1, Setting.MultiNum.value)
+        downloadNum = config.DownloadThreadNum
         addNum = downloadNum - len(self.downloadingList)
         if addNum > 0:
             for task in list(self.downloadList):

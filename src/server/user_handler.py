@@ -16,7 +16,7 @@ from config.setting import Setting
 from task.qt_task import TaskBase
 from server import req
 from task.task_cache import TaskCache
-from tools.jm_crypto import JmCryptoTool
+from tools.jm_parser import JmParser
 from tools.status import Status
 from tools.log import Log
 from tools.str import Str
@@ -105,139 +105,6 @@ class CheckUpdateConfigHandler(object):
             if task.bakParam:
                 TaskBase.taskObj.taskBack.emit(task.bakParam, pickle.dumps(data))
 
-# @handler(req.GetUserInfoReq)
-# class GetUserInfoReqHandler(object):
-#     def __call__(self, task: Task):
-#         data = {"st": task.status}
-#         try:
-#             if task.status != Status.Ok:
-#                 return
-#             user = ToolUtil.ParseUserInfo(task.res.raw.content)
-#             if user:
-#                 data["st"] = Status.Ok
-#                 data["user"] = user
-#         except Exception as es:
-#             data["st"] = Status.ParseError
-#             Log.Error(es)
-#         finally:
-#             if task.backParam:
-#                 TaskBase.taskObj.taskBack.emit(task.backParam, pickle.dumps(data))
-
-
-@handler(req.LoginPreReq)
-class LoginPreHandler(object):
-    def __call__(self, task: Task):
-        data = {"st": task.status}
-        try:
-            if task.status != Status.Ok:
-                return
-
-            cookie_dict = {}
-            for cookie in task.res.raw.cookies.jar:
-                cookie_dict[cookie.name] = cookie.value
-            # print(cookies)
-            Log.Info("get pre cookies, {}, code:{}".format(list(cookie_dict.keys()), task.res.code))
-
-        except Exception as es:
-            data["st"] = Status.ParseError
-            Log.Error(es)
-        finally:
-            if task.backParam:
-                TaskBase.taskObj.taskBack.emit(task.backParam, pickle.dumps(data))
-
-
-@handler(req.LoginCheck301Req)
-class LoginCheck301Handler(object):
-    def __call__(self, task: Task):
-        data = {"st": task.status, "msg": ""}
-        try:
-            if task.status != Status.Ok:
-                return
-            if task.res.raw.status_code != 200:
-                data["msg"] = task.req.GetWebError(task.res.GetText())
-
-            cookie_dict = {}
-            for cookie in task.res.raw.cookies.jar:
-                cookie_dict[cookie.name] = cookie.value
-                # print(cookies)
-            Log.Info("get pre cookies, {}, code:{}".format(list(cookie_dict.keys()), task.res.code))
-            url = "https://" + ToolUtil.GetUrlHost(task.res.raw.url)
-
-            ## 如果发生了301跳转，必须设置为新的域名，否则无法注册
-            if url != GlobalConfig.Url.value:
-                Log.Warn("Login url change, url:{}->{}".format(GlobalConfig.Url.value, url))
-                # GlobalConfig.SetSetting("Url", url)
-
-            # for raw in task.res.raw.history:
-            #     cookies = requests.utils.dict_from_cookiejar(raw.cookies)
-            #     print(cookies)
-
-        except Exception as es:
-            data["st"] = Status.ParseError
-            Log.Error(es)
-        finally:
-            if task.backParam:
-                TaskBase.taskObj.taskBack.emit(task.backParam, pickle.dumps(data))
-
-
-@handler(req.GetCaptchaReq)
-class GetCaptchaReqHandler(object):
-    def __call__(self, task: Task):
-        data = {"st": task.status, "content": task.res.GetContent(), "msg": ""}
-        try:
-            if task.status != Status.Ok:
-                return
-            if task.res.raw.status_code != 200:
-                data["st"] = Status.Error
-                data["msg"] = task.req.GetWebError(task.res.GetText())
-
-            desUrl = ToolUtil.GetUrlHost(task.res.raw.url)
-            srcUrl = ToolUtil.GetUrlHost(task.req.url)
-            if desUrl != srcUrl:
-                data['desUrl'] = desUrl
-
-        except Exception as es:
-            data["st"] = Status.ParseError
-            Log.Error(es)
-        finally:
-            if task.backParam:
-                TaskBase.taskObj.taskBack.emit(task.backParam, pickle.dumps(data))
-
-# @handler(req.LoginReq)
-@handler(req.RegisterReq)
-@handler(req.RegisterVerifyMailReq)
-@handler(req.VerifyMailReq)
-@handler(req.ResetPasswordReq)
-class ParseMsgHandler(object):
-    def __call__(self, task: Task):
-        data = {"st": task.status, "msg": ""}
-        try:
-            if task.status != Status.Ok:
-                return
-            isSuc, msg = ToolUtil.ParseMsg(task.res.raw.content)
-            if isinstance(task.req, req.RegisterReq):
-                desUrl = ToolUtil.GetUrlHost(task.res.raw.url)
-                srcUrl = ToolUtil.GetUrlHost(task.req.url)
-                if msg == "" and not isSuc and desUrl != srcUrl:
-                    msg = "出现301跳转{}, 无法注册, 请切换域名".format(desUrl)
-                    data['desUrl'] = desUrl
-
-            data["msg"] = msg
-            if isSuc:
-                st = Status.Ok
-                data["st"] = st
-            else:
-                if task.res.raw.status_code != 200:
-                    data["msg"] = task.req.GetWebError(task.res.GetText())
-
-                data["st"] = Status.Error
-        except Exception as es:
-            data["st"] = Status.ParseError
-            Log.Error(es)
-        finally:
-            if task.backParam:
-                TaskBase.taskObj.taskBack.emit(task.backParam, pickle.dumps(data))
-
 
 @handler(req.LoginReq2)
 class LoginReq2Handler(object):
@@ -246,7 +113,7 @@ class LoginReq2Handler(object):
         try:
             if task.status != Status.Ok:
                 return
-            v = json.loads(task.res.raw.content)
+            v = JmParser.LoadsJson(task.res.raw.content, url=task.req.url, allowEmpty=False)
             code = v.get("code")
             data["errorMsg"] = v.get("errorMsg", "")
             data["message"] = v.get("message", "")
@@ -254,22 +121,15 @@ class LoginReq2Handler(object):
                 data["st"] = Status.Error
                 Log.Warn("登陆失败！！！, code:{}, text:{}".format(str(task.res.code), task.res.GetText()))
                 return
-            user = ToolUtil.ParseLogin2(task.req.ParseData(v.get("data")))
+            user = JmParser.ParseLogin2(task.req.ParseData(v.get("data")))
 
             cookie_dict = {}
             for cookie in task.res.raw.cookies.jar:
                 cookie_dict[cookie.name] = cookie.value
+            if user.sessionId and "AVS" not in cookie_dict:
+                cookie_dict["AVS"] = user.sessionId
 
-            # cookies = task.res.raw.cookies
 
-            # ipcountry = cookies.get("ipcountry", "")
-            # ipm5 = cookies.get("ipm5", "")
-            # AVS = cookies.get("AVS", "")
-            # shunt = cookies.get("shunt", "")
-            # config.ipcountry = ipcountry if ipcountry else config.ipcountry
-            # config.ipm5 = ipm5 if ipm5 else config.ipm5
-            # config.AVS = AVS if AVS else config.AVS
-            # config.shunt = shunt if shunt else config.shunt
             Log.Info("Login suc, user_id:{}, cookie_keys:{}".format(user.uid, list(cookie_dict.keys())))
             st = Status.Ok
             user.cookie = cookie_dict
@@ -286,26 +146,6 @@ class LoginReq2Handler(object):
                 TaskBase.taskObj.taskBack.emit(task.backParam, pickle.dumps(data))
 
 
-# @handler(req.GetIndexInfoReq)
-# class GetIndexInfoReqHandler(object):
-#     def __call__(self, task: Task):
-#         data = {"st": task.status}
-#         try:
-#             if task.status != Status.Ok:
-#                 return
-#             bookList = ToolUtil.ParseIndex(task.res.raw.content)
-#             from tools.book import BookMgr
-#             BookMgr().UpdateBookInfoList(bookList)
-#             data["st"] = Status.Ok
-#             data["bookList"] = bookList
-#         except Exception as es:
-#             data["st"] = Status.ParseError
-#             Log.Error(es)
-#         finally:
-#             if task.backParam:
-#                 TaskBase.taskObj.taskBack.emit(task.backParam, pickle.dumps(data))
-
-
 @handler(req.GetIndexInfoReq2)
 class GetIndexInfoReq2Handler(object):
     def __call__(self, task: Task):
@@ -313,7 +153,7 @@ class GetIndexInfoReq2Handler(object):
         try:
             if task.status != Status.Ok:
                 return
-            v = json.loads(task.res.raw.content)
+            v = JmParser.LoadsJson(task.res.raw.content, url=task.req.url, allowEmpty=False)
             code = v.get("code")
             data["errorMsg"] = v.get("errorMsg", "")
             data["message"] = v.get("message", "")
@@ -323,7 +163,7 @@ class GetIndexInfoReq2Handler(object):
             cookies = task.res.raw.cookies
             cookie_keys = list(cookies.keys()) if hasattr(cookies, "keys") else []
             Log.Info("latest suc, cookie_keys:{}".format(cookie_keys))
-            infos = ToolUtil.ParseIndex2(task.req.ParseData(v.get("data")))
+            infos = JmParser.ParseIndex2(task.req.ParseData(v.get("data")))
 
             data["st"] = Status.Ok
             data["infos"] = infos
@@ -344,7 +184,7 @@ class GetLatestInfoReq2Handler(object):
         try:
             if task.status != Status.Ok:
                 return
-            v = json.loads(task.res.raw.content)
+            v = JmParser.LoadsJson(task.res.raw.content, url=task.req.url, allowEmpty=False)
             code = v.get("code")
             data["errorMsg"] = v.get("errorMsg", "")
             data["message"] = v.get("message", "")
@@ -352,7 +192,7 @@ class GetLatestInfoReq2Handler(object):
                 data["st"] = Status.Error
                 return
 
-            bookInfo = ToolUtil.ParseLatest2(task.req.ParseData(v.get("data")))
+            bookInfo = JmParser.ParseLatest2(task.req.ParseData(v.get("data")))
             data["st"] = Status.Ok
             data["bookList"] = bookInfo
         except Exception as es:
@@ -372,14 +212,14 @@ class GetFavoritesReq2Handler(object):
         try:
             if task.status != Status.Ok:
                 return
-            v = json.loads(task.res.raw.content)
+            v = JmParser.LoadsJson(task.res.raw.content, url=task.req.url, allowEmpty=False)
             code = v.get("code")
             data["errorMsg"] = v.get("errorMsg", "")
             data["message"] = v.get("message", "")
             if code != 200:
                 data["st"] = Status.Error
                 return
-            f = ToolUtil.ParseFavoritesReq2(task.req.ParseData(v.get("data")))
+            f = JmParser.ParseFavoritesReq2(task.req.ParseData(v.get("data")))
             data["st"] = Status.Ok
             data["favorite"] = f
         except Exception as es:
@@ -396,20 +236,31 @@ class GetFavoritesReq2Handler(object):
 @handler(req.DelFavoritesFoldReq2)
 @handler(req.MoveFavoritesFoldReq2)
 @handler(req.AddAndDelFavoritesReq2)
+@handler(req.UpdateFavoriteTagsReq2)
 class ParseMsgReq2Handler(object):
     def __call__(self, task: Task):
         data = {"st": task.status}
         try:
             if task.status != Status.Ok:
                 return
-            v = json.loads(task.res.raw.content)
+            v = JmParser.LoadsJson(task.res.raw.content, url=task.req.url, allowEmpty=False)
             code = v.get("code")
             data["errorMsg"] = v.get("errorMsg", "")
             data["message"] = v.get("message", "")
             if code != 200:
+                if not data["errorMsg"] and v.get("data"):
+                    try:
+                        _, msg = JmParser.ParseMsgReq2(task.req.ParseData(v.get("data")))
+                        if msg:
+                            data["errorMsg"] = msg
+                    except Exception:
+                        pass
                 data["st"] = Status.Error
                 return
-            st, msg = ToolUtil.ParseMsgReq2(task.req.ParseData(v.get("data")))
+            if not v.get("data"):
+                data["st"] = Status.Ok
+                return
+            st, msg = JmParser.ParseMsgReq2(task.req.ParseData(v.get("data")))
             data["st"] = st
             data["message"] = msg
         except Exception as es:
@@ -422,62 +273,53 @@ class ParseMsgReq2Handler(object):
                 TaskBase.taskObj.taskBack.emit(task.backParam, pickle.dumps(data))
 
 
-# @handler(req.LookCommentReq)
-# class LookCommentReqHandler(object):
-#     def __call__(self, task: Task):
-#         data = {"st": task.status}
-#         try:
-#             if task.status != Status.Ok:
-#                 return
-#             comments = ToolUtil.ParseComment(task.res.raw.content)
-#             data["st"] = Status.Ok
-#             data["comments"] = comments
-#         except Exception as es:
-#             data["st"] = Status.ParseError
-#             Log.Error(es)
-#         finally:
-#             if task.backParam:
-#                 TaskBase.taskObj.taskBack.emit(task.backParam, pickle.dumps(data))
+@handler(req.SaveTagBlockReq2)
+class SaveTagBlockReq2Handler(object):
 
-
-# @handler(req.LookCommentReq)
-# class LookCommentReqHandler(object):
-#     def __call__(self, task: Task):
-#         data = {"st": task.status}
-#         try:
-#             if task.status != Status.Ok:
-#                 return
-#             resData = json.loads(task.res.raw.content)
-#             msg = resData.get("message", [])
-#             comments = ToolUtil.ParseComment("\n".join(msg))
-#             data["st"] = Status.Ok
-#             data["comments"] = comments
-#             data["page"] = resData.get("page", 1)
-#         except Exception as es:
-#             data["st"] = Status.ParseError
-#             Log.Error(es)
-#         finally:
-#             if task.backParam:
-#                 TaskBase.taskObj.taskBack.emit(task.backParam, pickle.dumps(data))
-
-
-# @handler(req.GetSearchReq)
-# class GetSearchReqHandler(object):
-#     def __call__(self, task: Task):
-#         data = {"st": task.status}
-#         try:
-#             if task.status != Status.Ok:
-#                 return
-#             maxPages, bookList = ToolUtil.ParseSearch(task.res.raw.content)
-#             data["st"] = Status.Ok
-#             data["maxPages"] = maxPages
-#             data["bookList"] = bookList
-#         except Exception as es:
-#             data["st"] = Status.ParseError
-#             Log.Error(es)
-#         finally:
-#             if task.backParam:
-#                 TaskBase.taskObj.taskBack.emit(task.backParam, pickle.dumps(data))
+    def __call__(self, task: Task):
+        data = {"st": task.status}
+        try:
+            if task.status != Status.Ok:
+                return
+            v = JmParser.LoadsJson(task.res.raw.content, url=task.req.url, allowEmpty=False)
+            code = v.get("code")
+            data["errorMsg"] = v.get("errorMsg", "") or ""
+            data["message"] = v.get("message", "") or ""
+            rawPayload = v.get("data")
+            parsed = None
+            if rawPayload:
+                try:
+                    parsed = JmParser.LoadsJson(task.req.ParseData(rawPayload), url=task.req.url)
+                except Exception:
+                    parsed = None
+            msg = ""
+            if isinstance(parsed, dict):
+                msg = str(parsed.get("msg") or parsed.get("message") or "").strip()
+            if code != 200:
+                data["st"] = Status.Error
+                if msg and not data["errorMsg"]:
+                    data["errorMsg"] = msg
+                return
+            if isinstance(parsed, dict) and "status" in parsed:
+                statusVal = parsed.get("status")
+                if statusVal not in ("ok", "success", 1, "1", True):
+                    data["st"] = Status.Error
+                    if msg:
+                        data["errorMsg"] = msg
+                    return
+            data["st"] = Status.Ok
+            if msg:
+                data["message"] = msg
+            if isinstance(parsed, dict):
+                data["data"] = parsed
+        except Exception as es:
+            data["st"] = Status.ParseError
+            data["errorMsg"] = task.res.GetText()
+            Log.Warn("url:{}, data:{}".format(task.req.url, task.res.GetText()))
+            Log.Error(es)
+        finally:
+            if task.backParam:
+                TaskBase.taskObj.taskBack.emit(task.backParam, pickle.dumps(data))
 
 
 @handler(req.GetSearchReq2)
@@ -487,7 +329,7 @@ class GetSearchReq2Handler(object):
         try:
             if task.status != Status.Ok:
                 return
-            v = json.loads(task.res.raw.content)
+            v = JmParser.LoadsJson(task.res.raw.content, url=task.req.url, allowEmpty=False)
             code = v.get("code")
             data["errorMsg"] = v.get("errorMsg", "")
             data["message"] = v.get("message", "")
@@ -495,7 +337,7 @@ class GetSearchReq2Handler(object):
                 data["st"] = Status.Error
                 return
 
-            total, bookList = ToolUtil.ParseSearch2(task.req.ParseData(v.get("data")))
+            total, bookList = JmParser.ParseSearch2(task.req.ParseData(v.get("data")))
             data["st"] = Status.Ok
             data["total"] = total
             data["bookList"] = bookList
@@ -516,7 +358,7 @@ class GetCategoryReq2Handler(object):
         try:
             if task.status != Status.Ok:
                 return
-            v = json.loads(task.res.raw.content)
+            v = JmParser.LoadsJson(task.res.raw.content, url=task.req.url, allowEmpty=False)
             code = v.get("code")
             data["errorMsg"] = v.get("errorMsg", "")
             data["message"] = v.get("message", "")
@@ -524,7 +366,7 @@ class GetCategoryReq2Handler(object):
                 data["st"] = Status.Error
                 return
 
-            categoryList, categoryTitle = ToolUtil.ParseCategory2(task.req.ParseData(v.get("data")))
+            categoryList, categoryTitle = JmParser.ParseCategory2(task.req.ParseData(v.get("data")))
             data["st"] = Status.Ok
             data["categoryList"] = categoryList
             data["categoryTitle"] = categoryTitle
@@ -545,7 +387,7 @@ class GetSearchCategoryReq2Handler(object):
         try:
             if task.status != Status.Ok:
                 return
-            v = json.loads(task.res.raw.content)
+            v = JmParser.LoadsJson(task.res.raw.content, url=task.req.url, allowEmpty=False)
             code = v.get("code")
             data["errorMsg"] = v.get("errorMsg", "")
             data["message"] = v.get("message", "")
@@ -553,7 +395,7 @@ class GetSearchCategoryReq2Handler(object):
                 data["st"] = Status.Error
                 return
 
-            total, bookList = ToolUtil.ParseSearchCategory2(task.req.ParseData(v.get("data")))
+            total, bookList = JmParser.ParseSearchCategory2(task.req.ParseData(v.get("data")))
             data["st"] = Status.Ok
             data["total"] = total
             data["bookList"] = bookList
@@ -565,46 +407,6 @@ class GetSearchCategoryReq2Handler(object):
         finally:
             if task.backParam:
                 TaskBase.taskObj.taskBack.emit(task.backParam, pickle.dumps(data))
-
-
-# @handler(req.GetFavoritesReq)
-# class GetFavoritesReqHandler(object):
-#     def __call__(self, task: Task):
-#         data = {"st": task.status}
-#         try:
-#             if task.status != Status.Ok:
-#                 return
-#             curNum, maxNum, bookList = ToolUtil.ParseFavorite(task.res.raw.content)
-#             data["st"] = Status.Ok
-#             data["curNum"] = curNum
-#             data["maxNum"] = maxNum
-#             data["bookList"] = bookList
-#         except Exception as es:
-#             data["st"] = Status.ParseError
-#             Log.Error(es)
-#         finally:
-#             if task.backParam:
-#                 TaskBase.taskObj.taskBack.emit(task.backParam, pickle.dumps(data))
-
-
-# @handler(req.GetBookInfoReq)
-# class GetBookInfoReqHandler(object):
-#     def __call__(self, task):
-#         data = {"st": task.status}
-#         try:
-#             if task.status != Status.Ok:
-#                 return
-#             isFavorite, info = ToolUtil.ParseBookInfo(task.res.raw.content, task.req.bookId)
-#             from tools.book import BookMgr
-#             BookMgr().UpdateBookInfo(task.req.bookId, info)
-#             data["st"] = Status.Ok
-#             data["isFavorite"] = isFavorite
-#         except Exception as es:
-#             data["st"] = Status.ParseError
-#             Log.Error(es)
-#         finally:
-#             if task.backParam:
-#                 TaskBase.taskObj.taskBack.emit(task.backParam, pickle.dumps(data))
 
 
 @handler(req.GetBookInfoReq2)
@@ -620,18 +422,19 @@ class GetBookInfoReq2Handler(object):
                 data["message"] = msg
                 Log.Warn("GetBookInfoReq2 error, book_id={}, code={}, msg={}".format(task.req.bookId, task.res.raw.status_code, msg))
                 return
-            v = json.loads(task.res.raw.content)
+            v = JmParser.LoadsJson(task.res.raw.content, url=task.req.url, allowEmpty=False)
             code = v.get("code")
             data["errorMsg"] = v.get("errorMsg", "")
             data["message"] = v.get("message", "")
             if code != 200:
                 data["st"] = Status.Error
                 return
-            info, isFavorite = ToolUtil.ParseBookInfo2(task.req.ParseData(v.get("data")))
+            info, isFavorite = JmParser.ParseBookInfo2(task.req.ParseData(v.get("data")))
             from tools.book import BookMgr
             BookMgr().UpdateBookInfo(task.req.bookId, info)
             data["st"] = Status.Ok
             data["isFavorite"] = isFavorite
+            data["isLiked"] = bool(getattr(info.baseInfo, "isLiked", False))
             data["bookInfo"] = info
         except Exception as es:
             data["st"] = Status.ParseError
@@ -650,14 +453,14 @@ class ReadBookInfoReq2Handler(object):
         try:
             if task.status != Status.Ok:
                 return
-            v = json.loads(task.res.raw.content)
+            v = JmParser.LoadsJson(task.res.raw.content, url=task.req.url, allowEmpty=False)
             code = v.get("code")
             data["errorMsg"] = v.get("errorMsg", "")
             data["message"] = v.get("message", "")
             if code != 200:
                 data["st"] = Status.Error
                 return
-            epsInfo = ToolUtil.ParseReadBook2(task.req.ParseData(v.get("data")))
+            epsInfo = JmParser.ParseReadBook2(task.req.ParseData(v.get("data")))
             epsInfo.index = task.req.epsIndex
             from tools.book import BookMgr
             BookMgr().UpdateBookEps(task.req.bookId, epsInfo)
@@ -680,7 +483,7 @@ class GetBookEpsScrambleReq2Handler(object):
         try:
             if task.status != Status.Ok:
                 return
-            scrambleId = ToolUtil.ParseBookEpsScramble(task.res.raw.content)
+            scrambleId = JmParser.ParseBookEpsScramble(task.res.raw.content)
             from tools.book import BookMgr
             BookMgr().UpdateBookEpsScrambleId(task.req.bookId, task.req.epsIndex, scrambleId)
             data["st"] = Status.Ok
@@ -700,20 +503,14 @@ class GetBookEpsInfoReq2Handler(object):
         try:
             if task.status != Status.Ok:
                 return
-            v = json.loads(task.res.raw.content)
+            v = JmParser.LoadsJson(task.res.raw.content, url=task.req.url, allowEmpty=False)
             code = v.get("code")
             data["errorMsg"] = v.get("errorMsg", "")
             data["message"] = v.get("message", "")
             if code != 200:
                 data["st"] = Status.Error
                 return
-            # jm2接口，已淘汰
-            # epsInfo = ToolUtil.ParseBookEpsInfo2(task.req.ParseData(v.get("data")))
-            # epsInfo.index = task.req.epsIndex
-            # from tools.book import BookMgr
-            # BookMgr().UpdateBookEps(task.req.bookId, epsInfo)
             data["st"] = Status.Ok
-            # data["epsInfo"] = epsInfo
         except Exception as es:
             data["st"] = Status.ParseError
             data["errorMsg"] = task.res.GetText()
@@ -732,16 +529,14 @@ class GetCommentReq2Handler(object):
         try:
             if task.status != Status.Ok:
                 return
-            v = json.loads(task.res.raw.content)
+            v = JmParser.LoadsJson(task.res.raw.content, url=task.req.url, allowEmpty=False)
             code = v.get("code")
             data["errorMsg"] = v.get("errorMsg", "")
             data["message"] = v.get("message", "")
             if code != 200:
                 data["st"] = Status.Error
                 return
-            commentList, total = ToolUtil.ParseBookComment(task.req.ParseData(v.get("data")))
-            # from tools.book import BookMgr
-            # BookMgr().UpdateBookInfo(task.req.bookId, info)
+            commentList, total = JmParser.ParseBookComment(task.req.ParseData(v.get("data")))
             data["st"] = Status.Ok
             data["commentList"] = commentList
             data["total"] = total
@@ -762,14 +557,14 @@ class SendCommentReq2Handler(object):
         try:
             if task.status != Status.Ok:
                 return
-            v = json.loads(task.res.raw.content)
+            v = JmParser.LoadsJson(task.res.raw.content, url=task.req.url, allowEmpty=False)
             code = v.get("code")
             data["errorMsg"] = v.get("errorMsg", "")
             data["message"] = v.get("message", "")
             if code != 200:
                 data["st"] = Status.Error
                 return
-            msg = ToolUtil.ParseSendBookComment(task.req.ParseData(v.get("data")))
+            msg = JmParser.ParseSendBookComment(task.req.ParseData(v.get("data")))
             data["st"] = Status.Ok
             data["message"] = msg
         except Exception as es:
@@ -789,14 +584,14 @@ class GetHistoryReq2Handler(object):
         try:
             if task.status != Status.Ok:
                 return
-            v = json.loads(task.res.raw.content)
+            v = JmParser.LoadsJson(task.res.raw.content, url=task.req.url, allowEmpty=False)
             code = v.get("code")
             data["errorMsg"] = v.get("errorMsg", "")
             data["message"] = v.get("message", "")
             if code != 200:
                 data["st"] = Status.Error
                 return
-            bookList, total = ToolUtil.ParseHistoryReq2(task.req.ParseData(v.get("data")))
+            bookList, total = JmParser.ParseHistoryReq2(task.req.ParseData(v.get("data")))
             data["st"] = Status.Ok
             data["total"] = total
             data["bookList"] = bookList
@@ -817,14 +612,14 @@ class GetSerializationReq2Handler(object):
         try:
             if task.status != Status.Ok:
                 return
-            v = json.loads(task.res.raw.content)
+            v = JmParser.LoadsJson(task.res.raw.content, url=task.req.url, allowEmpty=False)
             code = v.get("code")
             data["errorMsg"] = v.get("errorMsg", "")
             data["message"] = v.get("message", "")
             if code != 200:
                 data["st"] = Status.Error
                 return
-            bookList, total = ToolUtil.ParseSerializationReq2(task.req.ParseData(v.get("data")))
+            bookList, total = JmParser.ParseSerializationReq2(task.req.ParseData(v.get("data")))
             data["st"] = Status.Ok
             data["total"] = total
             data["bookList"] = bookList
@@ -845,14 +640,14 @@ class RandomRecommendReq2Handler(object):
         try:
             if task.status != Status.Ok:
                 return
-            v = json.loads(task.res.raw.content)
+            v = JmParser.LoadsJson(task.res.raw.content, url=task.req.url, allowEmpty=False)
             code = v.get("code")
             data["errorMsg"] = v.get("errorMsg", "")
             data["message"] = v.get("message", "")
             if code != 200:
                 data["st"] = Status.Error
                 return
-            bookList, total = ToolUtil.ParseRandomRecommendReq2(task.req.ParseData(v.get("data")))
+            bookList, total = JmParser.ParseRandomRecommendReq2(task.req.ParseData(v.get("data")))
             data["st"] = Status.Ok
             data["total"] = total
             data["bookList"] = bookList
@@ -873,14 +668,14 @@ class GetHotTagsReq2Handler(object):
         try:
             if task.status != Status.Ok:
                 return
-            v = json.loads(task.res.raw.content)
+            v = JmParser.LoadsJson(task.res.raw.content, url=task.req.url, allowEmpty=False)
             code = v.get("code")
             data["errorMsg"] = v.get("errorMsg", "")
             data["message"] = v.get("message", "")
             if code != 200:
                 data["st"] = Status.Error
                 return
-            hotList = ToolUtil.ParseHotTagsReq2(task.req.ParseData(v.get("data")))
+            hotList = JmParser.ParseHotTagsReq2(task.req.ParseData(v.get("data")))
             data["st"] = Status.Ok
             data["tags"] = hotList
         except Exception as es:
@@ -894,19 +689,24 @@ class GetHotTagsReq2Handler(object):
 
 @handler(req.GetWeekCategoriesReq2)
 @handler(req.GetWeekFilterReq2)
-@handler(req.GetBlogsReq2)
-@handler(req.GetBlogInfoReq2)
-@handler(req.GetBlogForumReq2)
 @handler(req.SignDailyReq2)
 @handler(req.GetDailyReq2)
 @handler(req.GetBuyComicsReq2)
 class GetReqRawDataHandler(object):
+    _PARSERS = {
+        req.GetWeekCategoriesReq2: JmParser.ParseWeekCategoriesReq2,
+        req.GetWeekFilterReq2: JmParser.ParseWeekFilterReq2,
+        req.SignDailyReq2: JmParser.ParseSignDailyReq2,
+        req.GetDailyReq2: JmParser.ParseDailyReq2,
+        req.GetBuyComicsReq2: JmParser.ParseBuyComicsReq2,
+    }
+
     def __call__(self, task):
         data = {"st": task.status}
         try:
             if task.status != Status.Ok:
                 return
-            v = json.loads(task.res.raw.content)
+            v = JmParser.LoadsJson(task.res.raw.content, url=task.req.url, allowEmpty=False)
             code = v.get("code")
             data["errorMsg"] = v.get("errorMsg", "")
             data["message"] = v.get("message", "")
@@ -917,7 +717,9 @@ class GetReqRawDataHandler(object):
                 data["data"] = {}
                 return
 
-            data2 = json.loads(task.req.ParseData(v.get("data")))
+            decoded = task.req.ParseData(v.get("data"))
+            parser = self._PARSERS.get(type(task.req))
+            data2 = parser(decoded) if parser else JmParser.LoadsJson(decoded)
             data["st"] = Status.Ok
             data["data"] = data2
         except Exception as es:
@@ -930,63 +732,401 @@ class GetReqRawDataHandler(object):
                 TaskBase.taskObj.taskBack.emit(task.backParam, pickle.dumps(data))
 
 
-# @handler(req.GetBookImgUrl)
-# class GetBookImgUrlReqHandler(object):
-#     def __call__(self, task: Task):
-#         data = {"st": task.status}
-#         try:
-#             if task.status != Status.Ok:
-#                 return
-#             aid, minAid, pictureUrl, pictureName = ToolUtil.ParsePictureUrl(task.res.raw.content)
-#             from tools.book import BookMgr
-#             BookMgr().UpdateBookPicture(task.req.bookId, task.req.epsId, aid, minAid, pictureUrl, pictureName)
-#             data["st"] = Status.Ok
-#         except Exception as es:
-#             data["st"] = Status.ParseError
-#             Log.Error(es)
-#         finally:
-#             if task.backParam:
-#                 TaskBase.taskObj.taskBack.emit(task.backParam, pickle.dumps(data))
+@handler(req.GetPromoteListReq2)
+class GetPromoteListReq2Handler(object):
+    def __call__(self, task: Task):
+        data = {"st": task.status}
+        try:
+            if task.status != Status.Ok:
+                return
+            code, rawData, errMsg, msg = JmParser.ParseEnvelope(task.res.raw.content, url=task.req.url)
+            data["errorMsg"] = errMsg
+            data["message"] = msg
+            if code != 200:
+                data["st"] = Status.Error
+                return
+            bookList, total = JmParser.ParsePromoteListReq2(task.req.ParseData(rawData))
+            data["st"] = Status.Ok
+            data["bookList"] = bookList
+            data["total"] = total
+        except Exception as es:
+            data["st"] = Status.ParseError
+            data["errorMsg"] = task.res.GetText()
+            Log.Warn("url:{}, data:{}".format(task.req.url, task.res.GetText()))
+            Log.Error(es)
+        finally:
+            if task.backParam:
+                TaskBase.taskObj.taskBack.emit(task.backParam, pickle.dumps(data))
 
 
-# @handler(req.AddFavoritesReq)
-# class AddFavoritesReqHandler(object):
-#     def __call__(self, task):
-#         data = {"st": task.status}
-#         try:
-#             if task.status != Status.Ok:
-#                 return
-#             resData = json.loads(task.res.raw.content)
-#             if resData.get("status") == 1:
-#                 data["st"] = Status.Ok
-#             else:
-#                 data["st"] = Status.Error
-#         except Exception as es:
-#             data["st"] = Status.ParseError
-#             Log.Error(es)
-#         finally:
-#             if task.backParam:
-#                 TaskBase.taskObj.taskBack.emit(task.backParam, pickle.dumps(data))
+@handler(req.LikeReq2)
+class LikeReq2Handler(object):
+    def __call__(self, task: Task):
+        data = {"st": task.status}
+        try:
+            if task.status != Status.Ok:
+                return
+            code, rawData, errMsg, msg = JmParser.ParseEnvelope(task.res.raw.content, url=task.req.url)
+            data["errorMsg"] = errMsg
+            data["message"] = msg
+            if code != 200:
+                data["st"] = Status.Error
+                return
+            st, resMsg = JmParser.ParseLikeReq2(task.req.ParseData(rawData))
+            data["st"] = st
+            data["message"] = resMsg
+        except Exception as es:
+            data["st"] = Status.ParseError
+            data["errorMsg"] = task.res.GetText()
+            Log.Warn("url:{}, data:{}".format(task.req.url, task.res.GetText()))
+            Log.Error(es)
+        finally:
+            if task.backParam:
+                TaskBase.taskObj.taskBack.emit(task.backParam, pickle.dumps(data))
 
 
-# @handler(req.DelFavoritesReq)
-# class DelFavoritesReqHandler(object):
-#     def __call__(self, task):
-#         data = {"st": task.status}
-#         try:
-#             if task.status != Status.Ok:
-#                 return
-#             resData = json.loads(task.res.raw.content)
-#             if resData.get("status") == 1:
-#                 data["st"] = Status.Ok
-#             else:
-#                 data["st"] = Status.Error
-#         except Exception as es:
-#             data["st"] = Status.ParseError
-#             Log.Error(es)
-#         finally:
-#             if task.backParam:
-#                 TaskBase.taskObj.taskBack.emit(task.backParam, pickle.dumps(data))
+@handler(req.DelCommentReq2)
+class DelCommentReq2Handler(object):
+    def __call__(self, task: Task):
+        data = {"st": task.status}
+        try:
+            if task.status != Status.Ok:
+                return
+            code, rawData, errMsg, msg = JmParser.ParseEnvelope(task.res.raw.content, url=task.req.url)
+            data["errorMsg"] = errMsg
+            data["message"] = msg
+            if code != 200:
+                data["st"] = Status.Error
+                return
+            st, resMsg = JmParser.ParseCommentDeleteReq2(task.req.ParseData(rawData))
+            data["st"] = st
+            data["message"] = resMsg
+        except Exception as es:
+            data["st"] = Status.ParseError
+            data["errorMsg"] = task.res.GetText()
+            Log.Warn("url:{}, data:{}".format(task.req.url, task.res.GetText()))
+            Log.Error(es)
+        finally:
+            if task.backParam:
+                TaskBase.taskObj.taskBack.emit(task.backParam, pickle.dumps(data))
+
+
+@handler(req.DelHistoryReq2)
+class DelHistoryReq2Handler(object):
+    def __call__(self, task: Task):
+        data = {"st": task.status}
+        try:
+            if task.status != Status.Ok:
+                return
+            code, rawData, errMsg, msg = JmParser.ParseEnvelope(task.res.raw.content, url=task.req.url)
+            data["errorMsg"] = errMsg
+            data["message"] = msg
+            if code != 200:
+                data["st"] = Status.Error
+                return
+            st, resMsg = JmParser.ParseDelHistoryReq2(task.req.ParseData(rawData))
+            data["st"] = st
+            data["message"] = resMsg
+        except Exception as es:
+            data["st"] = Status.ParseError
+            data["errorMsg"] = task.res.GetText()
+            Log.Warn("url:{}, data:{}".format(task.req.url, task.res.GetText()))
+            Log.Error(es)
+        finally:
+            if task.backParam:
+                TaskBase.taskObj.taskBack.emit(task.backParam, pickle.dumps(data))
+
+
+@handler(req.LogoutReq2)
+@handler(req.RegisterReq2)
+@handler(req.RegisterConfirmReq2)
+@handler(req.ForgotPasswordReq2)
+class AuthActionReq2Handler(object):
+    def __call__(self, task: Task):
+        data = {"st": task.status}
+        try:
+            if task.status != Status.Ok:
+                return
+            code, rawData, errMsg, msg = JmParser.ParseEnvelope(task.res.raw.content, url=task.req.url)
+            data["errorMsg"] = errMsg
+            data["message"] = msg
+            if code != 200:
+                data["st"] = Status.Error
+                data["msg"] = errMsg or msg
+                return
+            decoded = task.req.ParseData(rawData) if rawData else ""
+            st, resMsg, rawDict = JmParser.ParseAuthActionReq2(decoded)
+            data["st"] = st
+            data["message"] = resMsg or msg
+            data["msg"] = data["message"] or errMsg
+            data["data"] = rawDict
+        except Exception as es:
+            data["st"] = Status.ParseError
+            data["errorMsg"] = task.res.GetText()
+            data["msg"] = data["errorMsg"]
+            Log.Warn("url:{}, data:{}".format(task.req.url, task.res.GetText()))
+            Log.Error(es)
+        finally:
+            if task.backParam:
+                TaskBase.taskObj.taskBack.emit(task.backParam, pickle.dumps(data))
+
+
+@handler(req.GetFavoriteTagsReq2)
+class GetFavoriteTagsReq2Handler(object):
+    def __call__(self, task: Task):
+        data = {"st": task.status}
+        try:
+            if task.status != Status.Ok:
+                return
+            code, rawData, errMsg, msg = JmParser.ParseEnvelope(task.res.raw.content, url=task.req.url)
+            data["errorMsg"] = errMsg
+            data["message"] = msg
+            if code != 200:
+                data["st"] = Status.Error
+                return
+            tags = JmParser.ParseFavoriteTagsReq2(task.req.ParseData(rawData))
+            data["st"] = Status.Ok
+            data["tags"] = tags
+        except Exception as es:
+            data["st"] = Status.ParseError
+            data["errorMsg"] = task.res.GetText()
+            Log.Warn("url:{}, data:{}".format(task.req.url, task.res.GetText()))
+            Log.Error(es)
+        finally:
+            if task.backParam:
+                TaskBase.taskObj.taskBack.emit(task.backParam, pickle.dumps(data))
+
+
+@handler(req.GetTagBlockReq2)
+class GetTagBlockReq2Handler(object):
+    def __call__(self, task: Task):
+        data = {"st": task.status}
+        try:
+            if task.status != Status.Ok:
+                return
+            code, rawData, errMsg, msg = JmParser.ParseEnvelope(task.res.raw.content, url=task.req.url)
+            data["errorMsg"] = errMsg
+            data["message"] = msg
+            if code != 200:
+                data["st"] = Status.Error
+                return
+            info = JmParser.ParseTagBlockReq2(task.req.ParseData(rawData))
+            data["st"] = Status.Ok
+            data["tagBlock"] = info
+            data["data"] = info
+        except Exception as es:
+            data["st"] = Status.ParseError
+            data["errorMsg"] = task.res.GetText()
+            Log.Warn("url:{}, data:{}".format(task.req.url, task.res.GetText()))
+            Log.Error(es)
+        finally:
+            if task.backParam:
+                TaskBase.taskObj.taskBack.emit(task.backParam, pickle.dumps(data))
+
+
+@handler(req.UpdateNotificationReq2)
+@handler(req.ToggleAlbumSerTrackReq2)
+class NotificationAndTrackActionReq2Handler(object):
+
+    def __call__(self, task: Task):
+        data = {"st": task.status}
+        try:
+            if task.status != Status.Ok:
+                return
+            v = JmParser.LoadsJson(task.res.raw.content, url=task.req.url, allowEmpty=False)
+            code = v.get("code")
+            data["errorMsg"] = v.get("errorMsg", "") or ""
+            data["message"] = v.get("message", "") or ""
+            rawPayload = v.get("data")
+            parsed = None
+            if rawPayload is not None and rawPayload != "":
+                try:
+                    decrypted = task.req.ParseData(rawPayload)
+                    parsed = JmParser.LoadsJson(decrypted, url=task.req.url)
+                except Exception:
+                    parsed = None
+            msg = ""
+            if isinstance(parsed, dict):
+                msg = str(parsed.get("msg") or parsed.get("message") or "").strip()
+            elif isinstance(parsed, str):
+                msg = parsed.strip()
+            if code != 200:
+                data["st"] = Status.Error
+                if msg and not data["errorMsg"]:
+                    data["errorMsg"] = msg
+                return
+            if isinstance(parsed, dict) and parsed.get("status") is not None:
+                rawStatus = parsed.get("status")
+                if rawStatus not in ("ok", "success", 1, "1", True, ""):
+                    data["st"] = Status.Error
+                    if msg:
+                        data["errorMsg"] = msg
+                        data["message"] = msg
+                    return
+            data["st"] = Status.Ok
+            data["data"] = parsed
+            if msg:
+                data["message"] = msg
+        except Exception as es:
+            data["st"] = Status.ParseError
+            data["errorMsg"] = task.res.GetText()
+            Log.Warn("url:{}, data:{}".format(task.req.url, task.res.GetText()))
+            Log.Error(es)
+        finally:
+            if task.backParam:
+                TaskBase.taskObj.taskBack.emit(task.backParam, pickle.dumps(data))
+
+
+@handler(req.PostSurveyReq2)
+class PostSurveyReq2Handler(object):
+
+    def __call__(self, task: Task):
+        data = {"st": task.status}
+        try:
+            if task.status != Status.Ok:
+                return
+            code, rawData, errMsg, msg = JmParser.ParseEnvelope(task.res.raw.content, url=task.req.url)
+            data["errorMsg"] = errMsg
+            data["message"] = msg
+            parsedRaw = None
+            if rawData:
+                try:
+                    parsedRaw = task.req.ParseData(rawData)
+                except Exception:
+                    parsedRaw = None
+            if code != 200:
+                if parsedRaw:
+                    _, surveySt, parsedMsg, answers = JmParser.ParseSurveySubmitReq2(parsedRaw)
+                    if parsedMsg and not data["errorMsg"]:
+                        data["errorMsg"] = parsedMsg
+                    data["surveyStatus"] = surveySt
+                    data["answers"] = answers
+                data["st"] = Status.Error
+                return
+            st, surveySt, parsedMsg, answers = JmParser.ParseSurveySubmitReq2(parsedRaw if parsedRaw is not None else "{}")
+            data["st"] = st
+            data["surveyStatus"] = surveySt
+            data["answers"] = answers
+            if parsedMsg:
+                data["message"] = parsedMsg
+                if st != Status.Ok and not data["errorMsg"]:
+                    data["errorMsg"] = parsedMsg
+        except Exception as es:
+            data["st"] = Status.ParseError
+            data["errorMsg"] = task.res.GetText()
+            Log.Warn("url:{}, data:{}".format(task.req.url, task.res.GetText()))
+            Log.Error(es)
+        finally:
+            if task.backParam:
+                TaskBase.taskObj.taskBack.emit(task.backParam, pickle.dumps(data))
+
+
+@handler(req.GetNotificationsReq2)
+class GetNotificationsReq2Handler(object):
+    def __call__(self, task: Task):
+        data = {"st": task.status}
+        try:
+            if task.status != Status.Ok:
+                return
+            code, rawData, errMsg, msg = JmParser.ParseEnvelope(task.res.raw.content, url=task.req.url)
+            data["errorMsg"] = errMsg
+            data["message"] = msg
+            if code != 200:
+                data["st"] = Status.Error
+                return
+            items, total = JmParser.ParseNotificationsReq2(task.req.ParseData(rawData))
+            data["st"] = Status.Ok
+            data["list"] = items
+            data["total"] = total
+        except Exception as es:
+            data["st"] = Status.ParseError
+            data["errorMsg"] = task.res.GetText()
+            Log.Warn("url:{}, data:{}".format(task.req.url, task.res.GetText()))
+            Log.Error(es)
+        finally:
+            if task.backParam:
+                TaskBase.taskObj.taskBack.emit(task.backParam, pickle.dumps(data))
+
+
+@handler(req.GetNotificationsUnreadReq2)
+class GetNotificationsUnreadReq2Handler(object):
+    def __call__(self, task: Task):
+        data = {"st": task.status}
+        try:
+            if task.status != Status.Ok:
+                return
+            code, rawData, errMsg, msg = JmParser.ParseEnvelope(task.res.raw.content, url=task.req.url)
+            data["errorMsg"] = errMsg
+            data["message"] = msg
+            if code != 200:
+                data["st"] = Status.Error
+                return
+            unread = JmParser.ParseNotificationsUnreadReq2(task.req.ParseData(rawData))
+            data["st"] = Status.Ok
+            data["unread"] = unread
+            data["data"] = unread
+        except Exception as es:
+            data["st"] = Status.ParseError
+            data["errorMsg"] = task.res.GetText()
+            Log.Warn("url:{}, data:{}".format(task.req.url, task.res.GetText()))
+            Log.Error(es)
+        finally:
+            if task.backParam:
+                TaskBase.taskObj.taskBack.emit(task.backParam, pickle.dumps(data))
+
+
+@handler(req.GetAlbumSerTrackReq2)
+class GetAlbumSerTrackReq2Handler(object):
+    def __call__(self, task: Task):
+        data = {"st": task.status}
+        try:
+            if task.status != Status.Ok:
+                return
+            code, rawData, errMsg, msg = JmParser.ParseEnvelope(task.res.raw.content, url=task.req.url)
+            data["errorMsg"] = errMsg
+            data["message"] = msg
+            if code != 200:
+                data["st"] = Status.Error
+                return
+            info = JmParser.ParseAlbumSerTrackReq2(task.req.ParseData(rawData))
+            data["st"] = Status.Ok
+            data["trackInfo"] = info
+            data["data"] = info
+        except Exception as es:
+            data["st"] = Status.ParseError
+            data["errorMsg"] = task.res.GetText()
+            Log.Warn("url:{}, data:{}".format(task.req.url, task.res.GetText()))
+            Log.Error(es)
+        finally:
+            if task.backParam:
+                TaskBase.taskObj.taskBack.emit(task.backParam, pickle.dumps(data))
+
+
+@handler(req.GetAlbumTrackListReq2)
+class GetAlbumTrackListReq2Handler(object):
+    def __call__(self, task: Task):
+        data = {"st": task.status}
+        try:
+            if task.status != Status.Ok:
+                return
+            code, rawData, errMsg, msg = JmParser.ParseEnvelope(task.res.raw.content, url=task.req.url)
+            data["errorMsg"] = errMsg
+            data["message"] = msg
+            if code != 200:
+                data["st"] = Status.Error
+                return
+            bookList, total = JmParser.ParseAlbumTrackListReq2(task.req.ParseData(rawData))
+            data["st"] = Status.Ok
+            data["bookList"] = bookList
+            data["total"] = total
+        except Exception as es:
+            data["st"] = Status.ParseError
+            data["errorMsg"] = task.res.GetText()
+            Log.Warn("url:{}, data:{}".format(task.req.url, task.res.GetText()))
+            Log.Error(es)
+        finally:
+            if task.backParam:
+                TaskBase.taskObj.taskBack.emit(task.backParam, pickle.dumps(data))
 
 
 async def _CloseStreamResponse(r, finished: bool):
@@ -1039,7 +1179,6 @@ class DownloadBookHandler(object):
 
                     if r.status_code == 404 or r.status_code == 403:
                         backData.status = Status.Error
-                        ## 404 尝试切换图片地址
                         isReset = backData.req.ResetToSwitchNextUrl()
                         if isReset and backData.req.resetCnt >= 0:
                             backData.req.isReset = True
@@ -1102,7 +1241,6 @@ class DownloadBookHandler(object):
                 task.status = ClassifyRequestError(es, isDownload=True)
                 Log.Error(es)
 
-            # 异常图片
             if len(data) < 20 or isFail:
                 Log.Warn(f"download_error_picture, url:{backData.req.url}, data:{len(data)}, is_fail:{isFail}")
                 if not data and not isFail and status_code == 200:
@@ -1116,7 +1254,6 @@ class DownloadBookHandler(object):
                     if backData.bakParam:
                         TaskBase.taskObj.downloadBack.emit(backData.bakParam, -Str.SpacePic, fileSize, b"")
                     return
-                ## 尝试切换图片地址
                 backData.req.ResetToSwitchNextUrl()
                 if backData.req.resetCnt >= 0:
                     backData.req.isReset = True
@@ -1131,7 +1268,6 @@ class DownloadBookHandler(object):
                         TaskBase.taskObj.downloadBack.emit(backData.backParam, -backData.status, fileSize, b"")
                     return
 
-            # Log.Info("size:{}, url:{}".format(ToolUtil.GetDownloadSize(fileSize), backData.req.url))
             w, h, mat, isAni = await asyncio.to_thread(ToolUtil.GetPictureSize, data)
 
             if len(data) > 0 and backData.req.saveParam and not isAni:
@@ -1167,7 +1303,6 @@ class DownloadBookHandler(object):
                             Log.Debug("add download cache, cachePath:{}".format(filePath))
                 except Exception as es:
                     Log.Error(es)
-                    # 保存失败了
                     if backData.bakParam:
                         TaskBase.taskObj.downloadBack.emit(backData.backParam, -2, fileSize, b"")
                     return
@@ -1292,7 +1427,6 @@ class DnsOverHttpsReqHandler(object):
                 TaskBase.taskObj.taskBack.emit(task.backParam, pickle.dumps(data))
 
 
-
 @handler(req.GetEchConfigReq)
 class GetEchConfigReqHandler(object):
     def __call__(self, task):
@@ -1344,28 +1478,6 @@ class SpeedTestPingHandler(object):
                 TaskBase.taskObj.taskBack.emit(task.bakParam, pickle.dumps(data))
 
 
-@handler(req.GetJmServerReq)
-class GetJmServerHandler(object):
-    def __call__(self, task):
-        data = {"st": task.status}
-        try:
-            if task.status != Status.Ok:
-                return
-            raw = JmCryptoTool.decode_resp_data(
-                task.res.raw.content, '', JmCryptoTool.API_DOMAIN_SERVER_SECRET
-            )
-            v = json.loads(raw)
-            data["st"] = Status.Ok
-            data["data"] = v
-        except Exception as es:
-            data["st"] = Status.ParseError
-            data["errorMsg"] = task.res.GetText()
-            Log.Warn("url:{}, data:{}".format(task.req.url, task.res.GetText()))
-            Log.Error(es)
-        finally:
-            if task.backParam:
-                TaskBase.taskObj.taskBack.emit(task.backParam, pickle.dumps(data))
-
 @handler(req.SpeedTestReq)
 class SpeedTestHandler(object):
     async def __call__(self, backData):
@@ -1390,16 +1502,7 @@ class SpeedTestHandler(object):
 
                 fileSize = int(r.headers.get('Content-Length', 0))
                 getSize = len(r.content)
-                # 网速快，太卡了，优化成最多100ms一次
-                # try:
-                #     for chunk in r.iter_content():
-                #         getSize += len(chunk)
-                #         consume = time.time() - now
-                #         if consume >= 3.0:
-                #             break
 
-                # except Exception as es:
-                #     Log.Error(es)
 
                 consume = time.time() - now
                 if consume == 0:

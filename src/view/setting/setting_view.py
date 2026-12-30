@@ -7,8 +7,14 @@ from functools import partial
 from PySide6 import QtWidgets
 from PySide6.QtCore import QSettings, Qt, QUrl, QFile, QTranslator, QLocale, QEvent, QObject, QSignalBlocker
 from PySide6.QtGui import QDesktopServices, QFontDatabase
-from PySide6.QtWidgets import QFileDialog, QScroller, QScrollerProperties, QToolTip
+from PySide6.QtWidgets import QApplication, QFileDialog, QScroller, QScrollerProperties, QToolTip
 
+from component.box.wheel_combo_box import WheelComboBox
+from component.scroll.vsync_pacer import (
+    GetAllScreensInfo,
+    GetTargetRefreshRate,
+    GetWidgetRefreshRate,
+)
 from config import config
 from config.setting import Setting, SettingValue
 from interface.ui_setting_new import Ui_SettingNew
@@ -25,7 +31,10 @@ class SettingView(QtWidgets.QWidget, Ui_SettingNew):
         self._settingControlsReady = False
         self._settingBindingsConnected = False
         self._appliedTheme = None
+        self._screenSignalsConnected = False
+        self._windowScreenHandle = None
         self.setupUi(self)
+        self.InitRefreshRateSection()
 
         self.mainSize = None
         self.bookSize = None
@@ -100,9 +109,158 @@ class SettingView(QtWidgets.QWidget, Ui_SettingNew):
         self._settingControlsReady = True
         self.diskRefreshButton.clicked.connect(self.StartUpdateDiskCache)
         self.InitBackupSection()
+        self._ConnectScreenSignals()
+        self.UpdateRefreshRateInfo()
         self.UpdateSrModelPathStatus()
         self.UpdateSrRuleSummary()
         #     QScroller.grabGesture(self.scrollArea, QScroller.LeftMouseButtonGesture)
+
+    def InitRefreshRateSection(self):
+        """在通用设置「显示缩放」卡片之后插入「界面刷新率」设置区块。"""
+        frame = QtWidgets.QFrame(self.scrollAreaWidgetContents)
+        frame.setObjectName("refreshRateFrame")
+        if hasattr(self, "frame_18"):
+            frame.setFont(self.frame_18.font())
+        vLayout = QtWidgets.QVBoxLayout(frame)
+
+        self.refreshRateTitleLabel = QtWidgets.QLabel("界面刷新率", frame)
+        self.refreshRateTitleLabel.setObjectName("refreshRateTitleLabel")
+        if hasattr(self, "label_13"):
+            self.refreshRateTitleLabel.setFont(self.label_13.font())
+        vLayout.addWidget(self.refreshRateTitleLabel)
+
+        hLayout = QtWidgets.QHBoxLayout()
+        self.refreshRateModeLabel = QtWidgets.QLabel("刷新率上限", frame)
+        self.refreshRateModeLabel.setObjectName("refreshRateModeLabel")
+        hLayout.addWidget(self.refreshRateModeLabel)
+
+        self.refreshRateBox = WheelComboBox(frame)
+        self.refreshRateBox.setObjectName("refreshRateBox")
+        self.refreshRateBox.setMinimumWidth(220)
+        self.refreshRateBox.addItems([
+            "自动（上限 144Hz，高刷自动分频）",
+            "跟随屏幕刷新率（原生满刷）",
+            "60 Hz",
+            "120 Hz",
+            "144 Hz",
+            "180 Hz",
+            "240 Hz",
+            "480 Hz",
+        ])
+        self.refreshRateBox.setToolTip(
+            "控制滚动与界面动画的目标刷新率上限（不会超过当前窗口所在屏幕的物理刷新率）：\n"
+            "• 自动：≤144Hz 屏幕使用原生刷新率，>144Hz（如 240/360/480Hz）自动按整数分频至 ≤144Hz，兼顾丝滑与低占用\n"
+            "• 跟随屏幕刷新率：不封顶，按当前窗口所在屏幕的物理刷新率运行（最高 480Hz）\n"
+            "• 固定档位：设置目标上限，高刷屏下优先按 VSync 整除分频以减少掉帧与功耗"
+        )
+        hLayout.addWidget(self.refreshRateBox)
+        hLayout.addStretch(1)
+        vLayout.addLayout(hLayout)
+
+        self.refreshRateScreenInfoLabel = QtWidgets.QLabel("", frame)
+        self.refreshRateScreenInfoLabel.setObjectName("refreshRateScreenInfoLabel")
+        self.refreshRateScreenInfoLabel.setWordWrap(True)
+        vLayout.addWidget(self.refreshRateScreenInfoLabel)
+
+        self.refreshRateFrame = frame
+        insertIdx = self.verticalLayout_4.indexOf(self.frame_18) if hasattr(self, "frame_18") else -1
+        if insertIdx >= 0:
+            self.verticalLayout_4.insertWidget(insertIdx + 1, frame)
+        else:
+            self.verticalLayout_4.addWidget(frame)
+
+    @staticmethod
+    def _FormatRefreshRateHz(hz: float) -> str:
+        val = float(hz)
+        if abs(val - round(val)) < 0.05:
+            return "{}Hz".format(int(round(val)))
+        return "{:.1f}Hz".format(val)
+
+    def _ConnectScreenSignals(self):
+        if self._screenSignalsConnected:
+            return
+        app = QApplication.instance()
+        if app is None:
+            return
+        self._screenSignalsConnected = True
+        try:
+            app.screenAdded.connect(self._OnScreensChanged)
+            app.screenRemoved.connect(self._OnScreensChanged)
+            for screen in app.screens():
+                try:
+                    screen.refreshRateChanged.connect(self._OnScreenRateChanged)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+    def _BindWindowScreenChanged(self):
+        try:
+            win = self.window()
+            handle = win.windowHandle() if win is not None else None
+        except Exception:
+            handle = None
+        if handle is None or handle is self._windowScreenHandle:
+            return
+        if self._windowScreenHandle is not None:
+            try:
+                self._windowScreenHandle.screenChanged.disconnect(self._OnScreenRateChanged)
+            except Exception:
+                pass
+        self._windowScreenHandle = handle
+        try:
+            handle.screenChanged.connect(self._OnScreenRateChanged)
+        except Exception:
+            pass
+
+    def _OnScreensChanged(self, screen=None):
+        if screen is not None:
+            try:
+                screen.refreshRateChanged.connect(self._OnScreenRateChanged)
+            except Exception:
+                pass
+        self.UpdateRefreshRateInfo()
+
+    def _OnScreenRateChanged(self, *_):
+        self.UpdateRefreshRateInfo()
+
+    def _OnRefreshRateModeChanged(self):
+        self.UpdateRefreshRateInfo()
+
+    def UpdateRefreshRateInfo(self):
+        if not hasattr(self, "refreshRateScreenInfoLabel"):
+            return
+        self._BindWindowScreenChanged()
+        screens = GetAllScreensInfo()
+        parts = []
+        for idx, info in enumerate(screens):
+            tag = "主屏" if info.get("is_primary") else "屏幕{}".format(idx + 1)
+            hzStr = self._FormatRefreshRateHz(info.get("refresh_rate", 60.0))
+            model = info.get("model") or ""
+            if model and len(screens) > 1:
+                parts.append("{}({}) {}".format(tag, model, hzStr))
+            else:
+                parts.append("{} {}".format(tag, hzStr))
+        curScreenHz = GetWidgetRefreshRate(self)
+        curTargetHz = GetTargetRefreshRate(self)
+        curScreenStr = self._FormatRefreshRateHz(curScreenHz)
+        curTargetStr = self._FormatRefreshRateHz(curTargetHz)
+
+        detail = "当前窗口：{} → 实际生效 {}".format(curScreenStr, curTargetStr)
+        if curScreenHz > curTargetHz + 0.5:
+            ratio = curScreenHz / curTargetHz
+            nearestDiv = int(round(ratio))
+            if nearestDiv >= 2 and abs(ratio - nearestDiv) <= 0.03 * nearestDiv:
+                detail += "（{} 分频）".format(nearestDiv)
+        if parts:
+            text = "已检测屏幕：{} ｜ {}".format(" / ".join(parts), detail)
+        else:
+            text = detail
+        self.refreshRateScreenInfoLabel.setText(text)
+
+    def showEvent(self, event):
+        super(self.__class__, self).showEvent(event)
+        self.UpdateRefreshRateInfo()
 
     def InitBackupSection(self):
         """在设置页末尾追加「配置备份」区块
@@ -446,6 +604,7 @@ class SettingView(QtWidgets.QWidget, Ui_SettingNew):
             BindIndex(Setting.FontStyle, self.fontStyle, lambda value: self.fontStyle.setCurrentIndex(int(value))),
             BindIndex(Setting.Waifu2xTileSize, self.tileComboBox),
             BindIndex(Setting.ThemeColorIndex, self.colorBox, after_save=lambda: self.SetTheme()),
+            BindIndex(Setting.RefreshRateMode, self.refreshRateBox, after_save=self._OnRefreshRateModeChanged),
             BindIndex(Setting.ProcThreadNum, self.procThreadNum),
             BindValue(Setting.SelectEncodeGpu, self.encodeSelect,
                       lambda value: self._SetTextChoice(self.encodeSelect, value, config.EncodeGpu)),
@@ -453,7 +612,6 @@ class SettingView(QtWidgets.QWidget, Ui_SettingNew):
                       lambda value: self._SetTextChoice(self.fontBox, self._FontChoiceValue(value))),
             BindValue(Setting.FontSize, self.fontSize,
                       lambda value: self._SetTextChoice(self.fontSize, self._FontChoiceValue(value))),
-            BindSpin(Setting.MultiNum, self.threadSpin),
             BindSpin(Setting.ScaleFactor, self.scaleBox),
             BindSpin(Setting.CoverSize, self.coverSize),
             BindSpin(Setting.CategorySize, self.categorySize),
@@ -616,6 +774,7 @@ class SettingView(QtWidgets.QWidget, Ui_SettingNew):
     def SwitchCurrent(self, **kwargs):
         self.InitSetting()
         self.UpdateCacheLabe()
+        self.UpdateRefreshRateInfo()
         return
 
     @staticmethod
@@ -681,6 +840,7 @@ class SettingView(QtWidgets.QWidget, Ui_SettingNew):
     def InitSetting(self):
         self._LoadSettingBindings()
         self.SetDownloadLabel()
+        self.UpdateRefreshRateInfo()
         self.CheckMsgLabel(notify=False)
 
     def _LoadSettingBindings(self, controls=None):

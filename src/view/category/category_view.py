@@ -1,16 +1,20 @@
 from functools import partial
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QWidget, QVBoxLayout, QLabel, QPushButton
+from PySide6.QtGui import QCursor
+from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QMenu
 
 from component.layout.flow_layout import FlowLayout
 from component.list.comic_list_widget import ComicListWidget
 from component.scroll_area.smooth_scroll_area import SmoothScrollArea
+from config import config
+from config.setting import Setting
 from interface.ui_category import Ui_Category
 from qt_owner import QtOwner
 from server import req, Status, Log
 from task.qt_task import QtTaskBase
 from tools.book import Category
+from tools.jm_parser import JmParser
 from tools.str import Str
 
 
@@ -35,12 +39,23 @@ class CategoryView(QWidget, Ui_Category, QtTaskBase):
         self.hotTags = []
         self.hotTagWidget = None
         self.hotTagLayout = None
+        self.favoriteTags = []
+        self.favoriteTagsLoaded = False
+        self.favoriteTagWidget = None
+        self.favoriteTagLayout = None
+
+    def _IsUserLoggedIn(self):
+        return bool(getattr(QtOwner().user, "isLogin", False) or config.LoginUserName)
 
     def SwitchCurrent(self, **kwargs):
         refresh = kwargs.get("refresh")
         if refresh and not self.isInit:
             self.Init()
         else:
+            if self._IsUserLoggedIn() and not self.favoriteTagsLoaded:
+                self.LoadFavoriteTags()
+            else:
+                self.SyncFavoriteTagsFromCache()
             # 由于会出现列表图片错位问题，暂时只能切换tab解决
             index = self.tabWidget.currentIndex()
             self.tabWidget.setCurrentIndex(0)
@@ -51,6 +66,123 @@ class CategoryView(QWidget, Ui_Category, QtTaskBase):
         QtOwner().ShowLoading()
         self.AddHttpTask(req.GetHotTagsReq2(), self.InitHotTagsBack)
         self.AddHttpTask(req.GetCategoryReq2(), self.InitBack)
+        if self._IsUserLoggedIn():
+            self.LoadFavoriteTags()
+
+    def LoadFavoriteTags(self):
+        if not self._IsUserLoggedIn():
+            self.ClearFavoriteTags()
+            return
+        self.AddHttpTask(req.GetFavoriteTagsReq2(), self.InitFavoriteTagsBack)
+
+    def InitFavoriteTagsBack(self, raw):
+        try:
+            if raw.get("st") == Status.Ok:
+                self.favoriteTagsLoaded = True
+                tags = JmParser.NormalizeFavoriteTags(raw.get("tags") or [])
+                QtOwner().user.SetFavoriteTags(tags)
+                self.favoriteTags = tags
+                self.UpdateFavoriteTags()
+        except Exception as es:
+            Log.Error(es)
+
+    def SyncFavoriteTagsFromCache(self):
+        if not self._IsUserLoggedIn():
+            self.ClearFavoriteTags()
+            return
+        self.favoriteTags = list(getattr(QtOwner().user, "favoriteTags", []) or [])
+        self.UpdateFavoriteTags()
+
+    def ClearFavoriteTags(self):
+        self.favoriteTags = []
+        self.favoriteTagsLoaded = False
+        self.UpdateFavoriteTags()
+
+    def RefreshTheme(self):
+        self.UpdateFavoriteTags()
+
+    def _ShowTagMenu(self, tag: str, _pos):
+        tag = str(tag or "").strip()
+        if not tag:
+            return
+        menu = QMenu(self)
+        searchAct = menu.addAction(Str.GetStr(Str.Search) or "搜索")
+        copyAct = menu.addAction(Str.GetStr(Str.Copy) or "复制")
+        favAct = None
+        isFav = QtOwner().user.HasFavoriteTag(tag)
+        if self._IsUserLoggedIn():
+            menu.addSeparator()
+            favAct = menu.addAction(
+                (Str.GetStr(Str.RemoveTagFavorite) or "取消云端标签收藏")
+                if isFav
+                else (Str.GetStr(Str.AddTagFavorite) or "收藏标签到云端")
+            )
+        chosen = menu.exec(QCursor.pos())
+        if chosen == searchAct:
+            self.SearchTitle(tag)
+        elif chosen == copyAct:
+            QtOwner().CopyText(tag)
+        elif favAct is not None and chosen == favAct:
+            opType = "remove" if isFav else "add"
+            QtOwner().ShowLoading()
+            self.AddHttpTask(
+                req.UpdateFavoriteTagsReq2([tag], opType=opType),
+                self._ToggleFavoriteTagBack,
+                (opType, tag),
+            )
+
+    def _ToggleFavoriteTagBack(self, raw, meta):
+        QtOwner().CloseLoading()
+        opType, tag = meta
+        if raw.get("st") == Status.Ok:
+            if opType == "add":
+                QtOwner().user.AddFavoriteTagsCache([tag])
+            else:
+                QtOwner().user.RemoveFavoriteTagsCache([tag])
+            self.SyncFavoriteTagsFromCache()
+            owner = QtOwner().owner
+            favView = getattr(owner, "favoriteView", None) if owner is not None else None
+            if favView is not None and hasattr(favView, "tagFavoriteWidget"):
+                favView.tagFavoriteWidget.SyncFromUserCache()
+            msg = raw.get("message")
+            QtOwner().ShowMsg(
+                msg if msg else (Str.GetStr(Str.AddFavoriteSuc) if opType == "add" else Str.GetStr(Str.DelFavoriteSuc))
+            )
+        else:
+            QtOwner().CheckShowMsg(raw)
+
+    def UpdateFavoriteTags(self):
+        if self.favoriteTagWidget is None or self.favoriteTagLayout is None:
+            return
+        while self.favoriteTagLayout.count():
+            child = self.favoriteTagLayout.takeAt(0)
+            if child and child.widget():
+                child.widget().deleteLater()
+        if not self._IsUserLoggedIn() or not self.favoriteTags:
+            self.favoriteTagWidget.setVisible(False)
+            return
+        primary = QtOwner().GetThemeColorList(0)
+        softBg = QtOwner().GetThemeColorList(1)
+        tagBorder = "rgba(255, 138, 31, 0.35)" if Setting.ThemeColorIndex.value == 0 else "rgba(244, 91, 147, 0.35)"
+        chipStyle = (
+            f"QPushButton {{ background-color: {softBg}; color: {primary}; "
+            f"border: 1px solid {tagBorder}; border-radius: 13px; padding: 4px 12px; }}"
+            f"QPushButton:hover {{ background-color: {primary}; color: #FFFFFF; border-color: {primary}; }}"
+        )
+        for item in self.favoriteTags:
+            tag = item.get("tag", "")
+            updatedAt = item.get("updated_at", "")
+            if not tag:
+                continue
+            box = QPushButton(f"# {tag}")
+            box.setCursor(Qt.PointingHandCursor)
+            box.setStyleSheet(chipStyle)
+            box.setToolTip(f"#{tag}\n更新于：{updatedAt}" if updatedAt else f"#{tag}")
+            box.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+            box.customContextMenuRequested.connect(partial(self._ShowTagMenu, tag))
+            box.clicked.connect(partial(self.SearchTitle, tag))
+            self.favoriteTagLayout.addWidget(box)
+        self.favoriteTagWidget.setVisible(True)
 
     def InitHotTagsBack(self, raw):
         try:
@@ -78,6 +210,8 @@ class CategoryView(QWidget, Ui_Category, QtTaskBase):
         for tag in self.hotTags:
             box = QPushButton(tag)
             box.setCursor(Qt.PointingHandCursor)
+            box.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+            box.customContextMenuRequested.connect(partial(self._ShowTagMenu, tag))
             box.clicked.connect(partial(self.SearchTitle, tag))
             box.setMinimumWidth(160)
             self.hotTagLayout.addWidget(box)
@@ -120,17 +254,37 @@ class CategoryView(QWidget, Ui_Category, QtTaskBase):
         self.hotTagWidget.setVisible(False)
         verticalLayout.addWidget(self.hotTagWidget)
 
+        self.favoriteTagWidget = QWidget(tab)
+        favVLayout = QVBoxLayout(self.favoriteTagWidget)
+        favVLayout.setContentsMargins(0, 4, 0, 4)
+        favHeader = QHBoxLayout()
+        favHeader.setContentsMargins(0, 0, 0, 0)
+        favHeader.addWidget(QLabel(Str.GetStr(Str.CloudTagFavorite) or "云端标签收藏"))
+        favHeader.addStretch(1)
+        self.manageFavTagButton = QPushButton(Str.GetStr(Str.ManageTags) or "管理标签", self.favoriteTagWidget)
+        self.manageFavTagButton.setCursor(Qt.PointingHandCursor)
+        self.manageFavTagButton.clicked.connect(lambda: QtOwner().OpenFavoriteTags())
+        favHeader.addWidget(self.manageFavTagButton)
+        favVLayout.addLayout(favHeader)
+        self.favoriteTagLayout = FlowLayout()
+        favVLayout.addLayout(self.favoriteTagLayout)
+        self.favoriteTagWidget.setVisible(False)
+        verticalLayout.addWidget(self.favoriteTagWidget)
+
         for title, contentList in categoryTitle.items():
             verticalLayout.addWidget(QLabel(title))
             layout = FlowLayout()
             for text in contentList:
                 box = QPushButton(text)
                 box.setCursor(Qt.PointingHandCursor)
+                box.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+                box.customContextMenuRequested.connect(partial(self._ShowTagMenu, text))
                 box.clicked.connect(partial(self.SearchTitle, text))
                 box.setMinimumWidth(160)
                 layout.addWidget(box)
             verticalLayout.addLayout(layout)
         self.UpdateHotTags()
+        self.UpdateFavoriteTags()
         scroll.setWidget(tab)
         self.tabWidget.addTab(scroll, Str.GetStr(Str.Classify))
         return

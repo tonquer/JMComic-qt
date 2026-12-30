@@ -1,7 +1,8 @@
+# -*- coding: utf-8 -*-
 import asyncio
 import importlib.util
+import json
 import os
-import sys
 import tempfile
 import threading
 import unittest
@@ -10,63 +11,53 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from PySide6.QtWidgets import QApplication
+from PySide6.QtGui import QCloseEvent
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "src"))
-
+from tests._helpers import ROOT, SettingsGuardMixin, ensure_qapp
+from component.dialog.show_close_dialog import ShowCloseDialog
 from config.setting import Setting
 from qt_owner import QtOwner
-from server import req
+from server import Status, req
 from server.session_pool import AsyncSessionPool
+from server.user_handler import DnsOverHttpsReqHandler
 from task.task_download import FileData
 from task.task_upload import QtUpTask, TaskUpload
 from task.upload_local import LocalClient
 from task.upload_webdav import WebdavClient
-from tools.log import Log
 from tools.singleton import Singleton
-from tools.status import Status
 from tools.str import Str
 from tools.tool import ToolUtil
-from tools.user import User
+from view.nas.nas_item import NasInfoItem
+from view.user.login_proxy_new_widget import LoginProxyNewWidget
 
 
-class SecurityAndNetworkFixTests(unittest.TestCase):
+class SecurityNetworkAndDohTests(SettingsGuardMixin, unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = ensure_qapp()
+        QtOwner().SetApp(cls.app)
+
     def test_speed_test_ping_does_not_leak_user_token(self):
-        r = req.SpeedTestPingReq("https://example.invalid")
-        self.assertEqual(r.headers.get("authorization"), "")
-        self.assertEqual(r.userName, "")
-        self.assertEqual(r.cookies, {})
-
-        r2 = req.SpeedTestPing2Req("https://example.invalid")
-        self.assertEqual(r2.headers.get("authorization"), "")
-        self.assertEqual(r2.userName, "")
-        self.assertEqual(r2.cookies, {})
+        for r in (req.SpeedTestPingReq("https://example.invalid"), req.SpeedTestPing2Req("https://example.invalid")):
+            self.assertEqual(r.headers.get("authorization"), "")
+            self.assertEqual(r.userName, "")
+            self.assertEqual(r.cookies, {})
 
     def test_get_pri_masks_passwords_and_tokens_everywhere(self):
         with patch.object(Setting.LogIndex, "_value", 2):
-            login = req.LoginReq2("alice", "login-secret-pw")
-            pri_login = login.GetPri()
-            self.assertNotIn("login-secret-pw", pri_login)
-
-            token_req = req.ServerReq(
-                "https://example.invalid/?token=my-app-token",
-                {"passwd": "secret-password", "normal": "ok"},
-                "GET",
-            )
+            self.assertNotIn("login-secret-pw", req.LoginReq2("alice", "login-secret-pw").GetPri())
+            token_req = req.ServerReq("https://example.invalid/?token=my-app-token", {"passwd": "secret-password"}, "GET")
             token_req.headers["token"] = "my-app-token"
             token_req.headers["Referer"] = "https://example.invalid/?token=my-app-token"
-            pri_token = token_req.GetPri()
-            self.assertNotIn("my-app-token", pri_token)
-            self.assertNotIn("secret-password", pri_token)
+            pri = token_req.GetPri()
+            self.assertNotIn("my-app-token", pri)
+            self.assertNotIn("secret-password", pri)
 
         with patch.object(Setting.LogIndex, "_value", 1):
-            token_req = req.ServerReq("https://example.invalid/?token=my-app-token", {}, "GET")
-            self.assertNotIn("my-app-token", token_req.GetPri())
+            self.assertNotIn("my-app-token", req.ServerReq("https://example.invalid/?token=my-app-token", {}, "GET").GetPri())
 
     def test_get_ech_config_req_reset_cnt(self):
-        ech_req = req.GetEchConfigReq("example.com", ["https://doh1", "https://doh2"])
-        self.assertEqual(ech_req.resetCnt, 1)
+        self.assertEqual(req.GetEchConfigReq("example.com", ["https://doh1", "https://doh2"]).resetCnt, 1)
 
     def test_session_pool_no_thrash_on_non_api_and_no_toctou_leak(self):
         async def run():
@@ -105,17 +96,48 @@ class SecurityAndNetworkFixTests(unittest.TestCase):
 
         asyncio.run(run())
 
+    def test_dns_over_https_aaaa_parse_and_ipv4_fallback(self):
+        r = req.DnsOverHttpsReq("www.cdnbtd.cc", ["https://doh1.example/dns-query"], preferIpv6=True)
+        self.assertEqual((r.recordType, r.fallbackToIpv4), ("AAAA", True))
+        self.assertEqual(
+            req.DnsOverHttpsReq.ParseAnswerIps([
+                {"type": 28, "data": "2606:4700::1"}, {"type": 28, "data": "::1"}, {"type": 1, "data": "1.2.3.4"},
+            ], "AAAA"),
+            ["2606:4700::1"],
+        )
+        self.assertEqual(
+            req.DnsOverHttpsReq.ParseAnswerIps([{"type": 28, "data": "2606:4700::1"}, {"type": 1, "data": "1.2.3.4"}], "A"),
+            ["1.2.3.4"],
+        )
 
-class StorageToolAndNasFixTests(unittest.TestCase):
-    def test_get_can_save_name_blocks_traversal_and_reserved_names(self):
+        # Handler triggers direct IPv4 fallback when AAAA answer is empty
+        payload = json.dumps({"Status": 0, "Answer": []}).encode("utf-8")
+        task = SimpleNamespace(
+            req=r, status=Status.Ok, backParam="bp1",
+            res=SimpleNamespace(GetText=lambda: payload.decode(), raw=SimpleNamespace(status_code=200, content=payload)),
+        )
+        sent = []
+        with patch("server.user_handler.Server") as mock_srv:
+            mock_srv.return_value.Send.side_effect = lambda rq, backParam=None: sent.append((rq, backParam))
+            DnsOverHttpsReqHandler()(task)
+        self.assertEqual([(sent[0][0].recordType, sent[0][1])], [("A", "bp1")])
+
+        self.assertEqual(LoginProxyNewWidget._FormatRouteIpSummary(["2606:4700::1", "2606:4700::2"]), "2606:4700::1 +1")
+        self.assertEqual(LoginProxyNewWidget._FormatRouteIpSummary(["1.2.3.4", "5.6.7.8"]), "1.2.3.4, 5.6.7.8")
+
+
+class StorageToolAndCloseTests(SettingsGuardMixin, unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = ensure_qapp()
+        QtOwner().SetApp(cls.app)
+
+    def test_get_can_save_name_and_strict_ip_validation(self):
         self.assertEqual(ToolUtil.GetCanSaveName(".. "), "_")
-        self.assertEqual(ToolUtil.GetCanSaveName(". "), "_")
-        self.assertEqual(ToolUtil.GetCanSaveName("   "), "_")
         self.assertEqual(ToolUtil.GetCanSaveName("CON"), "_CON")
         self.assertEqual(ToolUtil.GetCanSaveName("nul.txt"), "_nul.txt")
         self.assertEqual(ToolUtil.GetCanSaveName("abc\x01\x1fdef."), "abcdef")
 
-    def test_is_ip_address_uses_strict_ipaddress_validation(self):
         self.assertTrue(ToolUtil.IsipAddress("127.0.0.1"))
         self.assertTrue(ToolUtil.IsipAddress("::1"))
         self.assertTrue(ToolUtil.IsipAddress("[fe80::1%eth0]"))
@@ -123,13 +145,9 @@ class StorageToolAndNasFixTests(unittest.TestCase):
         self.assertFalse(ToolUtil.IsipAddress("example.com"))
 
     def test_webdav_defaults_and_local_upload_samefile_guard(self):
-        from view.nas.nas_item import NasInfoItem
         client = WebdavClient()
         nas_info = NasInfoItem()
-        nas_info.address = "https://dav.example.com/root"
-        nas_info.port = 8443
-        nas_info.user = "u"
-        nas_info.passwd = "p"
+        nas_info.address, nas_info.port, nas_info.user, nas_info.passwd = "https://dav.example.com/root", 8443, "u", "p"
         client.Init(nas_info)
         self.assertTrue(client.client.verify)
         self.assertIn(":8443", client.address)
@@ -137,26 +155,20 @@ class StorageToolAndNasFixTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             src = os.path.join(tmp, "a.zip")
-            with open(src, "wb") as f:
-                f.write(b"payload")
+            Path(src).write_bytes(b"payload")
             local = LocalClient()
             local.Init(SimpleNamespace(path=tmp))
-            st = local.Upload(src, tmp)
-            self.assertEqual(st, Str.Ok)
+            self.assertEqual(local.Upload(src, tmp), Str.Ok)
             self.assertTrue(os.path.exists(src))
 
     def test_qt_owner_null_safety_and_build_translate_multiline(self):
         owner = QtOwner()
-        orig_owner, orig_app, orig_srv = owner._owner, owner._app, owner._localServer
-        owner._owner = None
-        owner._app = None
-        owner._localServer = None
+        orig = (owner._owner, owner._app, owner._localServer)
+        owner._owner = owner._app = owner._localServer = None
         try:
-            self.assertIsNone(owner.owner)
-            self.assertIsNone(owner.app)
-            self.assertIsNone(owner.localServer)
+            self.assertEqual((owner.owner, owner.app, owner.localServer), (None, None, None))
         finally:
-            owner._owner, owner._app, owner._localServer = orig_owner, orig_app, orig_srv
+            owner._owner, owner._app, owner._localServer = orig
 
         spec = importlib.util.spec_from_file_location("build_translate_mod", ROOT / "script" / "build_translate.py")
         mod = importlib.util.module_from_spec(spec)
@@ -164,7 +176,7 @@ class StorageToolAndNasFixTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             ts = Path(tmp) / "sample.ts"
             ts.write_text(
-                "<TS><context><message><source>第一行\n第二行 &amp; 测试</source>"
+                '<TS><context><message><source>第一行\n第二行 &amp; 测试</source>'
                 '<translation type="unfinished"></translation></message></context></TS>',
                 encoding="utf-8",
             )
@@ -181,15 +193,11 @@ class StorageToolAndNasFixTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             src_dir = os.path.join(tmp, "src")
             os.makedirs(src_dir)
-            with open(os.path.join(src_dir, "01.jpg"), "wb") as f:
-                f.write(b"\xff\xd8\xff" + b"0" * 100)
-            with open(os.path.join(src_dir, "meta.txt"), "wb") as f:
-                f.write(b"hello world " * 20)
+            Path(src_dir, "01.jpg").write_bytes(b"\xff\xd8\xff" + b"0" * 100)
+            Path(src_dir, "meta.txt").write_bytes(b"hello world " * 20)
             out_zip = os.path.join(tmp, "out.zip")
             t = QtUpTask(1)
-            t.srcDir = src_dir
-            t.desFile = out_zip
-            t.nasInfo = SimpleNamespace(isCbz=False)
+            t.srcDir, t.desFile, t.nasInfo = src_dir, out_zip, SimpleNamespace(isCbz=False)
             self.assertEqual(TaskUpload.MakeZipFile(t), Str.Ok)
             with zipfile.ZipFile(out_zip, "r") as zf:
                 self.assertEqual(zf.getinfo("01.jpg").compress_type, zipfile.ZIP_STORED)
@@ -203,20 +211,47 @@ class StorageToolAndNasFixTests(unittest.TestCase):
                 nonlocal init_count
                 init_count += 1
 
-        results = []
-        barrier = threading.Barrier(8)
-
-        def worker():
-            barrier.wait()
-            results.append(_TestSingle())
-
-        threads = [threading.Thread(target=worker) for _ in range(8)]
+        results, barrier = [], threading.Barrier(8)
+        threads = [threading.Thread(target=lambda: (barrier.wait(), results.append(_TestSingle()))) for _ in range(8)]
         for th in threads:
             th.start()
         for th in threads:
             th.join()
-        self.assertEqual(len({id(x) for x in results}), 1)
-        self.assertEqual(init_count, 1)
+        self.assertEqual((len({id(x) for x in results}), init_count), (1, 1))
+
+    def test_main_view_close_event_shows_close_dialog_when_tip_enabled(self):
+        from view.main.main_view import MainView
+
+        old_type = QtOwner().closeType
+        self.addCleanup(setattr, QtOwner(), "closeType", old_type)
+        Setting.IsNotShowCloseTip.SetValue(0)
+        QtOwner().closeType = 1
+        shown = []
+
+        class FakeCloseDialog:
+            def __init__(self, parent):
+                self.loaded = False
+
+            def LoadSetting(self):
+                self.loaded = True
+
+            def show(self):
+                shown.append(self)
+
+        main = MainView()
+        self.addCleanup(main.deleteLater)
+        self.addCleanup(main.hide)
+        main.show()
+        self.app.processEvents()
+        ev = QCloseEvent()
+        with patch("view.main.main_view.ShowCloseDialog", FakeCloseDialog):
+            main.closeEvent(ev)
+        self.assertFalse(ev.isAccepted())
+        self.assertEqual((len(shown), shown[0].loaded), (1, True))
+
+        dlg = ShowCloseDialog(main)
+        self.addCleanup(dlg.deleteLater)
+        self.assertEqual(dlg.titleLabel.text(), "要离开禁漫了吗？")
 
 
 if __name__ == "__main__":

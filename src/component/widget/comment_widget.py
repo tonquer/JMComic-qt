@@ -9,6 +9,7 @@ from qt_owner import QtOwner
 from server import req, Status
 from task.qt_task import QtTaskBase
 from tools.log import Log
+from tools.str import Str
 
 
 class CommentWidget(QtWidgets.QWidget, Ui_Comment, QtTaskBase):
@@ -109,7 +110,10 @@ class CommentWidget(QtWidgets.QWidget, Ui_Comment, QtTaskBase):
 
                 for index, info in enumerate(comments):
                     self.listWidget.AddUserItem(
-                        info, "", subCommentCallBack=self.ToggleSubComment
+                        info,
+                        "",
+                        subCommentCallBack=self.ToggleSubComment,
+                        delCallBack=self.DeleteComment,
                     )
             else:
                 QtOwner().CheckShowMsg(raw)
@@ -133,6 +137,7 @@ class CommentWidget(QtWidgets.QWidget, Ui_Comment, QtTaskBase):
             panel.CollapseRequested.connect(lambda r=wRef: self._CollapseSubComment(r))
             panel.RefreshRequested.connect(lambda r=wRef: self._RefreshSubComment(r))
             panel.SendReplyRequested.connect(lambda text, r=wRef: self._SendSubCommentReply(r, text))
+            panel.DeleteSubCommentRequested.connect(lambda cid, lid, r=wRef: self._DeleteSubComment(r, cid, lid))
             panel.AvatarLoadRequested.connect(self.listWidget.LoadSubCommentAvatar)
 
         itemWidget.SetSubCommentExpanded(True)
@@ -205,6 +210,106 @@ class CommentWidget(QtWidgets.QWidget, Ui_Comment, QtTaskBase):
             QtOwner().CheckShowMsg(raw)
         else:
             QtOwner().CheckShowMsg(raw)
+
+    def _ResolveCommentAid(self, linkBookId: str = "") -> str:
+        aid = str(linkBookId or "").strip()
+        if aid and aid != "0":
+            return aid
+        return str(self.bookId or "").strip()
+
+    def _ShowDeleteError(self, raw):
+        if raw.get("errorMsg"):
+            QtOwner().CheckShowMsg(raw)
+        elif raw.get("message"):
+            QtOwner().ShowError(raw["message"])
+        else:
+            QtOwner().CheckShowMsg(raw)
+
+    def DeleteComment(self, itemWidget):
+        if itemWidget is None or not isValid(itemWidget):
+            return
+        commentId = str(getattr(itemWidget, "id", "") or "").strip()
+        if not commentId or commentId.startswith("local_"):
+            return
+        from component.dialog.bika_message_dialog import BikaMessageDialog
+        if not BikaMessageDialog.Confirm(self, Str.GetStr(Str.Delete), Str.GetStr(Str.ConfirmDeleteComment)):
+            return
+        aid = self._ResolveCommentAid(getattr(itemWidget, "linkId", ""))
+        QtOwner().ShowLoading()
+        gen = self._commentSessionGen
+        self.AddHttpTask(
+            req.DelCommentReq2(commentId, aid=aid),
+            self._DeleteCommentBack,
+            (weakref.ref(itemWidget), commentId, gen),
+        )
+
+    def _DeleteCommentBack(self, raw, backParam):
+        wRef, commentId, gen = backParam
+        QtOwner().CloseLoading()
+        if gen != self._commentSessionGen:
+            return
+        st = raw.get("st")
+        if st == Status.Ok:
+            itemWidget = wRef()
+            self.listWidget.RemoveComment(
+                itemWidget if (itemWidget is not None and isValid(itemWidget)) else None,
+                commentId,
+            )
+            msg = raw.get("message")
+            QtOwner().ShowMsg(msg if msg else Str.GetStr(Str.DeleteSuc))
+        else:
+            self._ShowDeleteError(raw)
+
+    def _DeleteSubComment(self, wRef, commentId: str, linkId: str = ""):
+        itemWidget = wRef()
+        if itemWidget is None or not isValid(itemWidget):
+            return
+        commentId = str(commentId or "").strip()
+        if not commentId or commentId.startswith("local_"):
+            return
+        from component.dialog.bika_message_dialog import BikaMessageDialog
+        if not BikaMessageDialog.Confirm(self, Str.GetStr(Str.Delete), Str.GetStr(Str.ConfirmDeleteComment)):
+            return
+        aid = self._ResolveCommentAid(linkId or getattr(itemWidget, "linkId", ""))
+        QtOwner().ShowLoading()
+        gen = self._commentSessionGen
+        self.AddHttpTask(
+            req.DelCommentReq2(commentId, aid=aid),
+            self._DeleteSubCommentBack,
+            (wRef, commentId, gen),
+        )
+
+    def _DeleteSubCommentBack(self, raw, backParam):
+        wRef, commentId, gen = backParam
+        QtOwner().CloseLoading()
+        if gen != self._commentSessionGen:
+            return
+        itemWidget = wRef()
+        st = raw.get("st")
+        if st == Status.Ok:
+            if itemWidget is not None and isValid(itemWidget):
+                itemWidget.commentList = [
+                    sub
+                    for sub in (getattr(itemWidget, "commentList", None) or [])
+                    if str(getattr(sub, "id", "") or "") != str(commentId)
+                ]
+                panel = itemWidget.subCommentPanel
+                if panel is not None:
+                    subs = list(itemWidget.commentList)
+                    panel.SetSubComments(
+                        subs,
+                        page=1,
+                        pages=1,
+                        total=len(subs),
+                        limit=max(1, len(subs)),
+                        append=False,
+                    )
+                itemWidget.SetCommentsCount(len(itemWidget.commentList))
+                self.listWidget.UpdateItemSizeByWidget(itemWidget)
+            msg = raw.get("message")
+            QtOwner().ShowMsg(msg if msg else Str.GetStr(Str.DeleteSuc))
+        else:
+            self._ShowDeleteError(raw)
 
     def SendComment(self):
         data = self.commentLine.text()

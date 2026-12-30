@@ -15,10 +15,10 @@ from PySide6.QtGui import (QBrush, QColor, QConicalGradient, QCursor,
     QFont, QFontDatabase, QGradient, QIcon,
     QImage, QKeySequence, QLinearGradient, QPainter,
     QPalette, QPixmap, QRadialGradient, QTransform)
-from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox,
-    QCommandLinkButton, QFrame, QHBoxLayout, QLabel,
-    QLineEdit, QPushButton, QRadioButton, QSizePolicy,
-    QSpacerItem, QToolButton, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QCommandLinkButton,
+    QFrame, QHBoxLayout, QLabel, QLineEdit,
+    QPushButton, QRadioButton, QSizePolicy, QSpacerItem,
+    QToolButton, QVBoxLayout, QWidget)
 
 from component.box.wheel_combo_box import WheelComboBox
 from component.box.wheel_double_spin_box import WheelDoubleSpinBox
@@ -82,7 +82,7 @@ class Ui_SettingNew(object):
         self.scrollArea.setWidgetResizable(True)
         self.scrollAreaWidgetContents = QWidget()
         self.scrollAreaWidgetContents.setObjectName(u"scrollAreaWidgetContents")
-        self.scrollAreaWidgetContents.setGeometry(QRect(0, -1756, 732, 3295))
+        self.scrollAreaWidgetContents.setGeometry(QRect(0, 0, 732, 3710))
         self.scrollAreaWidgetContents.setStyleSheet(u"")
         self.verticalLayout_4 = QVBoxLayout(self.scrollAreaWidgetContents)
         self.verticalLayout_4.setObjectName(u"verticalLayout_4")
@@ -160,7 +160,7 @@ class Ui_SettingNew(object):
 
         self.horizontalLayout_theme_color = QHBoxLayout()
         self.horizontalLayout_theme_color.setObjectName(u"horizontalLayout_theme_color")
-        self.colorBox = QComboBox(self.frame_2)
+        self.colorBox = WheelComboBox(self.frame_2)
         self.colorBox.addItem("")
         self.colorBox.addItem("")
         self.colorBox.setObjectName(u"colorBox")
@@ -183,7 +183,7 @@ class Ui_SettingNew(object):
 
         self.horizontalLayout_dialog_btn_style = QHBoxLayout()
         self.horizontalLayout_dialog_btn_style.setObjectName(u"horizontalLayout_dialog_btn_style")
-        self.dialogButtonStyleBox = QComboBox(self.frame_2)
+        self.dialogButtonStyleBox = WheelComboBox(self.frame_2)
         self.dialogButtonStyleBox.addItem("")
         self.dialogButtonStyleBox.addItem("")
         self.dialogButtonStyleBox.addItem("")
@@ -656,8 +656,8 @@ class Ui_SettingNew(object):
         self.prefetchCountHelp = QLabel(self.prefetchFrame)
         self.prefetchCountHelp.setObjectName(u"prefetchCountHelp")
         self.prefetchCountHelp.setMaximumSize(QSize(24, 24))
-        self.prefetchCountHelp.setProperty(u"role", u"helpIcon")
         self.prefetchCountHelp.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.prefetchCountHelp.setProperty(u"role", u"helpIcon")
 
         self.prefetchCountLayout.addWidget(self.prefetchCountHelp)
 
@@ -728,8 +728,8 @@ class Ui_SettingNew(object):
         self.crossChapterPrefetchHelp = QLabel(self.prefetchFrame)
         self.crossChapterPrefetchHelp.setObjectName(u"crossChapterPrefetchHelp")
         self.crossChapterPrefetchHelp.setMaximumSize(QSize(24, 24))
-        self.crossChapterPrefetchHelp.setProperty(u"role", u"helpIcon")
         self.crossChapterPrefetchHelp.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.crossChapterPrefetchHelp.setProperty(u"role", u"helpIcon")
 
         self.crossChapterPrefetchLayout.addWidget(self.crossChapterPrefetchHelp)
 
@@ -750,8 +750,8 @@ class Ui_SettingNew(object):
         self.prefetchWholeChapterHelp = QLabel(self.prefetchFrame)
         self.prefetchWholeChapterHelp.setObjectName(u"prefetchWholeChapterHelp")
         self.prefetchWholeChapterHelp.setMaximumSize(QSize(24, 24))
-        self.prefetchWholeChapterHelp.setProperty(u"role", u"helpIcon")
         self.prefetchWholeChapterHelp.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.prefetchWholeChapterHelp.setProperty(u"role", u"helpIcon")
 
         self.prefetchWholeChapterLayout.addWidget(self.prefetchWholeChapterHelp)
 
@@ -956,8 +956,8 @@ class Ui_SettingNew(object):
 
         self.modelPathStatusLabel = QLabel(self.frame_10)
         self.modelPathStatusLabel.setObjectName(u"modelPathStatusLabel")
-        self.modelPathStatusLabel.setProperty(u"role", u"muted")
         self.modelPathStatusLabel.setWordWrap(True)
+        self.modelPathStatusLabel.setProperty(u"role", u"muted")
 
         self.verticalLayout_12.addWidget(self.modelPathStatusLabel)
 
@@ -1378,42 +1378,6 @@ class Ui_SettingNew(object):
         self.downloadLabel.setFont(font)
 
         self.verticalLayout_4.addWidget(self.downloadLabel)
-
-        self.frame_thread_num = QFrame(self.scrollAreaWidgetContents)
-        self.frame_thread_num.setObjectName(u"frame_thread_num")
-        self.frame_thread_num.setFrameShape(QFrame.Shape.StyledPanel)
-        self.frame_thread_num.setFrameShadow(QFrame.Shadow.Raised)
-        self.verticalLayout_thread_num = QVBoxLayout(self.frame_thread_num)
-        self.verticalLayout_thread_num.setObjectName(u"verticalLayout_thread_num")
-        self.label_thread_num = QLabel(self.frame_thread_num)
-        self.label_thread_num.setObjectName(u"label_thread_num")
-        font3 = QFont()
-        font3.setPointSize(12)
-        font3.setBold(False)
-        self.label_thread_num.setFont(font3)
-
-        self.verticalLayout_thread_num.addWidget(self.label_thread_num)
-
-        self.horizontalLayout_thread_num = QHBoxLayout()
-        self.horizontalLayout_thread_num.setObjectName(u"horizontalLayout_thread_num")
-        self.threadSpin = WheelSpinBox(self.frame_thread_num)
-        self.threadSpin.setObjectName(u"threadSpin")
-        self.threadSpin.setMinimumSize(QSize(60, 0))
-        self.threadSpin.setMinimum(2)
-        self.threadSpin.setMaximum(40)
-        self.threadSpin.setValue(8)
-
-        self.horizontalLayout_thread_num.addWidget(self.threadSpin)
-
-        self.horizontalSpacer_thread_num = QSpacerItem(40, 20, QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
-
-        self.horizontalLayout_thread_num.addItem(self.horizontalSpacer_thread_num)
-
-
-        self.verticalLayout_thread_num.addLayout(self.horizontalLayout_thread_num)
-
-
-        self.verticalLayout_4.addWidget(self.frame_thread_num)
 
         self.frame_15 = QFrame(self.scrollAreaWidgetContents)
         self.frame_15.setObjectName(u"frame_15")
@@ -1895,7 +1859,6 @@ class Ui_SettingNew(object):
         self.downModelName.setText("")
         self.label_19.setText(QCoreApplication.translate("SettingNew", u"\u653e\u5927\u500d\u6570", None))
         self.downloadLabel.setText(QCoreApplication.translate("SettingNew", u"\u4e0b\u8f7d\u4e0e\u7f13\u5b58", None))
-        self.label_thread_num.setText(QCoreApplication.translate("SettingNew", u"\u4e0b\u8f7d\u5e76\u53d1\u7ebf\u7a0b\u6570\u91cf\uff08\u9700\u91cd\u542f\uff09", None))
         self.label_36.setText(QCoreApplication.translate("SettingNew", u"\u4fdd\u5b58\u8def\u5f84\u683c\u5f0f\u8bbe\u7f6e\uff08\u65b0\u4e0b\u8f7d\u7684\u6587\u4ef6\u624d\u80fd\u751f\u6548\uff09", None))
         self.saveNameButton0.setText(QCoreApplication.translate("SettingNew", u"\u4f5c\u54c1\u540d\uff08\u9ed8\u8ba4\uff09", None))
         self.saveNameButton1.setText(QCoreApplication.translate("SettingNew", u"[\u4f5c\u8005\u540d]\u4f5c\u54c1\u540d", None))

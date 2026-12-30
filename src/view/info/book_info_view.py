@@ -9,6 +9,7 @@ from PySide6.QtCore import Qt, QSize, QEvent, Signal
 from PySide6.QtGui import QColor, QFont, QPixmap, QIcon, QCursor
 from PySide6.QtWidgets import QListWidgetItem, QLabel, QScroller, QPushButton, QMessageBox, QMenu, QListWidget, QFrame
 
+from component.button.icon_tool_button import IconToolButton
 from component.layout.flow_layout import FlowLayout
 from config.setting import Setting
 from interface.ui_book_info import Ui_BookInfo
@@ -41,6 +42,10 @@ class BookInfoView(QtWidgets.QWidget, Ui_BookInfo, QtTaskBase):
         self._rawCoverPixmap = None
         self.isFavorite = False
         self.isLike = False
+        self._likeLoading = False
+        self._likedBookIds = set()
+        self.isTracked = False
+        self._trackLoading = False
         # 统计总页数（多章本子要逐章查询图片数）
         self._pageCountGen = 0
         self._pageCountQueue = []
@@ -70,8 +75,26 @@ class BookInfoView(QtWidgets.QWidget, Ui_BookInfo, QtTaskBase):
         self.idLabel.setTextInteractionFlags(Qt.TextBrowserInteraction)
         self.description.setTextInteractionFlags(Qt.TextBrowserInteraction)
 
+        self.likeButton = IconToolButton(self.tab)
+        self.likeButton.setObjectName("likeButton")
+        self.likeButton.setMinimumSize(QSize(40, 40))
+        self.likeButton.setText(Str.GetStr(Str.Like))
+        favIdx = self.horizontalLayout_2.indexOf(self.favoriteButton)
+        self.horizontalLayout_2.insertWidget(max(0, favIdx), self.likeButton)
+        self.likeButton.clicked.connect(self.AddLike)
+
+        self.trackButton = IconToolButton(self.tab)
+        self.trackButton.setObjectName("trackButton")
+        self.trackButton.setMinimumSize(QSize(40, 40))
+        self.trackButton.setText(Str.GetStr(Str.SerTrack) or "追更")
+        favIdxAfter = self.horizontalLayout_2.indexOf(self.favoriteButton)
+        self.horizontalLayout_2.insertWidget(max(0, favIdxAfter + 1), self.trackButton)
+        self.trackButton.clicked.connect(self.ToggleSerTrack)
+
         for actionBtn in (
+            self.likeButton,
             self.favoriteButton,
+            self.trackButton,
             self.localButton,
             self.commentButton,
             self.downloadButton,
@@ -81,6 +104,7 @@ class BookInfoView(QtWidgets.QWidget, Ui_BookInfo, QtTaskBase):
             actionBtn.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
             actionBtn.setIconSize(QSize(20, 20))
             actionBtn.setCursor(Qt.PointingHandCursor)
+        self._RefreshActionButtons()
         self.commentButton.clicked.connect(self.OpenComment)
         self.description.adjustSize()
         self.title.adjustSize()
@@ -261,14 +285,17 @@ class BookInfoView(QtWidgets.QWidget, Ui_BookInfo, QtTaskBase):
             }}
         """
         for btn in (
+            getattr(self, "likeButton", None),
             self.favoriteButton,
+            getattr(self, "trackButton", None),
             self.localButton,
             self.commentButton,
             self.downloadButton,
             self.uploadButton,
             self.clearButton,
         ):
-            btn.setStyleSheet(actionBtnQss)
+            if btn is not None:
+                btn.setStyleSheet(actionBtnQss)
 
         self.commentButton.setIcon(RenderSvgIcon("comment", iconColor, 20))
         self.downloadButton.setIcon(RenderSvgIcon("download", iconColor, 20))
@@ -282,10 +309,26 @@ class BookInfoView(QtWidgets.QWidget, Ui_BookInfo, QtTaskBase):
         mutedColor = "#64748B" if isDark else "#94A3B8"
         dangerColor = "#EF4444" if isDark else "#DC2626"
 
+        if getattr(self, "likeButton", None) is not None:
+            if getattr(self, "isLike", False):
+                self.likeButton.setIcon(RenderSvgIcon("heart_filled", primary, 20))
+                self.likeButton.setText(Str.GetStr(Str.Liked))
+            else:
+                self.likeButton.setIcon(RenderSvgIcon("heart", iconColor, 20))
+                self.likeButton.setText(Str.GetStr(Str.Like))
+
         if getattr(self, "isFavorite", False):
             self.favoriteButton.setIcon(RenderSvgIcon("star_filled", primary, 20))
         else:
             self.favoriteButton.setIcon(RenderSvgIcon("star", iconColor, 20))
+
+        if getattr(self, "trackButton", None) is not None:
+            if getattr(self, "isTracked", False):
+                self.trackButton.setIcon(RenderSvgIcon("bell_filled", primary, 20))
+                self.trackButton.setText(Str.GetStr(Str.SerTracked) or "已追更")
+            else:
+                self.trackButton.setIcon(RenderSvgIcon("bell", iconColor, 20))
+                self.trackButton.setText(Str.GetStr(Str.SerTrack) or "追更")
 
         bookId = getattr(self, "bookId", "")
         owner = QtOwner().owner if getattr(QtOwner(), "_owner", None) else None
@@ -332,6 +375,11 @@ class BookInfoView(QtWidgets.QWidget, Ui_BookInfo, QtTaskBase):
     def OpenBook(self, bookId):
         self.commandLinkButton.setVisible(False)
         self.bookId = bookId
+        self.isLike = str(bookId) in self._likedBookIds
+        self._likeLoading = False
+        self.isTracked = False
+        self._trackLoading = False
+        self.UpdateFavoriteIcon()
         if QtOwner().isOfflineModel:
             self.tabWidget.setCurrentIndex(1)
         else:
@@ -342,6 +390,8 @@ class BookInfoView(QtWidgets.QWidget, Ui_BookInfo, QtTaskBase):
         QtOwner().ShowLoading()
         self.buyButton.setVisible(False)
         self.AddHttpTask(req.GetBookInfoReq2(self.bookId), self.OpenBookBack)
+        if not QtOwner().isOfflineModel and (QtOwner().user.isLogin or config.LoginUserName):
+            self._FetchSerTrackState(self.bookId)
 
     def OpenRecommend(self):
         info = BookMgr().GetBook(self.bookId)
@@ -361,6 +411,10 @@ class BookInfoView(QtWidgets.QWidget, Ui_BookInfo, QtTaskBase):
         if info:
             isFavorite = raw.get('isFavorite')
             self.isFavorite = bool(isFavorite)
+            self.isLike = bool(raw.get("isLiked", getattr(info.baseInfo, "isLiked", False))) or (
+                str(self.bookId) in self._likedBookIds
+            )
+            info.baseInfo.isLiked = self.isLike
             assert isinstance(info, BookInfo)
             for author in info.baseInfo.authorList:
                 author = str(author or "").strip()
@@ -707,6 +761,85 @@ class BookInfoView(QtWidgets.QWidget, Ui_BookInfo, QtTaskBase):
         QtOwner().OpenEpsInfo(self.bookId)
         return
 
+    def AddLike(self):
+        if not self.bookId or self._likeLoading:
+            return
+        if self.isLike:
+            QtOwner().ShowMsg(Str.GetStr(Str.AlreadyLiked))
+            return
+        self._likeLoading = True
+        QtOwner().ShowLoading()
+        self.AddHttpTask(req.LikeReq2(self.bookId), self.AddLikeBack, str(self.bookId))
+
+    def AddLikeBack(self, raw, bookId):
+        QtOwner().CloseLoading()
+        self._likeLoading = False
+        if str(bookId) != str(self.bookId):
+            return
+        st = raw.get("st")
+        if st == Status.Ok:
+            self.isLike = True
+            self._likedBookIds.add(str(bookId))
+            info = BookMgr().GetBook(self.bookId)
+            if info:
+                info.baseInfo.isLiked = True
+                rawLikes = str(getattr(info.baseInfo, "likes", "") or "").strip()
+                if rawLikes.isdigit():
+                    info.baseInfo.likes = str(int(rawLikes) + 1)
+                    self.likeLabel.setText("{}".format(info.baseInfo.likes))
+            self.UpdateFavoriteIcon()
+            msg = raw.get("message")
+            QtOwner().ShowMsg(msg if msg else Str.GetStr(Str.LikeSuc))
+        else:
+            if raw.get("errorMsg"):
+                QtOwner().CheckShowMsg(raw)
+            elif raw.get("message"):
+                QtOwner().ShowError(raw["message"])
+            else:
+                QtOwner().CheckShowMsg(raw)
+
+    def _FetchSerTrackState(self, bookId):
+        bookId = str(bookId or "").strip()
+        if not bookId:
+            return
+        self.AddHttpTask(req.GetAlbumSerTrackReq2(bookId), self._GetSerTrackBack, bookId)
+
+    def _GetSerTrackBack(self, raw, bookId):
+        if str(bookId) != str(self.bookId):
+            return
+        if raw.get("st") == Status.Ok:
+            trackInfo = raw.get("trackInfo") or {}
+            self.isTracked = bool(trackInfo.get("tracked"))
+            self.UpdateFavoriteIcon()
+
+    def ToggleSerTrack(self):
+        if not self.bookId or self._trackLoading:
+            return
+        if not (QtOwner().user.isLogin or config.LoginUserName):
+            QtOwner().ShowError(Str.GetStr(Str.NotLogin))
+            return
+        self._trackLoading = True
+        QtOwner().ShowLoading()
+        self.AddHttpTask(req.ToggleAlbumSerTrackReq2(self.bookId), self._ToggleSerTrackBack, str(self.bookId))
+
+    def _ToggleSerTrackBack(self, raw, bookId):
+        QtOwner().CloseLoading()
+        self._trackLoading = False
+        if str(bookId) != str(self.bookId):
+            return
+        if raw.get("st") == Status.Ok:
+            self.isTracked = not self.isTracked
+            self.UpdateFavoriteIcon()
+            self._FetchSerTrackState(bookId)
+            owner = QtOwner().owner if getattr(QtOwner(), "_owner", None) else None
+            favView = getattr(owner, "favoriteView", None) if owner is not None else None
+            if favView is not None and hasattr(favView, "trackedComicsWidget"):
+                favView.trackedComicsWidget.MarkDirty()
+            msg = raw.get("message")
+            QtOwner().ShowMsg(msg if msg else (Str.GetStr(Str.SerTrackUpdated) or "追更状态已更新"))
+        else:
+            QtOwner().CheckShowMsg(raw)
+
     def AddFavorite(self):
         if not config.LoginUserName:
             QtOwner().ShowError(Str.GetStr(Str.NotLogin))
@@ -844,20 +977,93 @@ class BookInfoView(QtWidgets.QWidget, Ui_BookInfo, QtTaskBase):
         QtOwner().OpenSearch2Author(text)
         return
 
+    @staticmethod
+    def _ExtractTagName(rawText: str) -> str:
+        text = str(rawText or "").strip()
+        if not text:
+            return ""
+        texts = text.split("#", 2)
+        if len(texts) > 1:
+            return texts[1].strip()
+        return texts[0].strip()
+
     def ClickTagsItem(self):
         text = self.sender().text()
-        # QtOwner().owner.searchForm.SearchTags(text)
-        texts = text.split("#", 2)
-        if len(texts)>1:
-            newText = texts[1]
-        else:
-            newText = texts[0]
+        newText = self._ExtractTagName(text)
         QtOwner().OpenSearch2(newText)
         return
 
+    def ToggleCloudFavoriteTag(self, tag: str):
+        tag = str(tag or "").strip()
+        if not tag:
+            return
+        if not (getattr(QtOwner().user, "isLogin", False) or config.LoginUserName):
+            QtOwner().ShowError(Str.GetStr(Str.NotLogin))
+            return
+        isFav = QtOwner().user.HasFavoriteTag(tag)
+        opType = "remove" if isFav else "add"
+        QtOwner().ShowLoading()
+        self.AddHttpTask(
+            req.UpdateFavoriteTagsReq2([tag], opType=opType),
+            self.ToggleCloudFavoriteTagBack,
+            (opType, tag),
+        )
+
+    def ToggleCloudFavoriteTagBack(self, raw, meta):
+        QtOwner().CloseLoading()
+        opType, tag = meta
+        if raw.get("st") == Status.Ok:
+            if opType == "add":
+                QtOwner().user.AddFavoriteTagsCache([tag])
+            else:
+                QtOwner().user.RemoveFavoriteTagsCache([tag])
+            owner = QtOwner().owner
+            if owner is not None:
+                favView = getattr(owner, "favoriteView", None)
+                if favView is not None and hasattr(favView, "tagFavoriteWidget"):
+                    favView.tagFavoriteWidget.SyncFromUserCache()
+                catView = getattr(owner, "categoryView", None)
+                if catView is not None and hasattr(catView, "SyncFavoriteTagsFromCache"):
+                    catView.SyncFavoriteTagsFromCache()
+            msg = raw.get("message")
+            QtOwner().ShowMsg(
+                msg if msg else (Str.GetStr(Str.AddFavoriteSuc) if opType == "add" else Str.GetStr(Str.DelFavoriteSuc))
+            )
+        else:
+            QtOwner().CheckShowMsg(raw)
+
+    def _ShowTagContextMenu(self, rawText: str, isAuthor: bool = False):
+        tag = rawText.strip() if isAuthor else self._ExtractTagName(rawText)
+        if not tag:
+            return
+        menu = QMenu(self)
+        copyAction = menu.addAction(Str.GetStr(Str.Copy) or "复制")
+        searchAction = menu.addAction(Str.GetStr(Str.Search) or "搜索")
+        favAction = None
+        if getattr(QtOwner().user, "isLogin", False) or config.LoginUserName:
+            menu.addSeparator()
+            isFav = QtOwner().user.HasFavoriteTag(tag)
+            favAction = menu.addAction(
+                (Str.GetStr(Str.RemoveTagFavorite) or "取消云端标签收藏")
+                if isFav
+                else (Str.GetStr(Str.AddTagFavorite) or "收藏标签到云端")
+            )
+        chosen = menu.exec(QCursor.pos())
+        if chosen == copyAction:
+            QtOwner().CopyText(rawText)
+        elif chosen == searchAction:
+            if isAuthor:
+                QtOwner().OpenSearch2Author(tag)
+            else:
+                QtOwner().OpenSearch2(tag)
+        elif favAction is not None and chosen == favAction:
+            self.ToggleCloudFavoriteTag(tag)
+
     def CopyClickTagsItem(self):
-        text = self.sender().text()
-        QtOwner().CopyText(text)
+        sender = self.sender()
+        if sender is None:
+            return
+        self._ShowTagContextMenu(sender.text(), isAuthor=False)
 
     def eventFilter(self, obj, event):
         if event.type() == QEvent.MouseButtonPress:
@@ -892,7 +1098,7 @@ class BookInfoView(QtWidgets.QWidget, Ui_BookInfo, QtTaskBase):
         if index.isValid() and item:
             widget = self.autorList.itemWidget(item)
             text = widget.text()
-            QtOwner().CopyText(text)
+            self._ShowTagContextMenu(text, isAuthor=True)
 
     def ShowMenu(self):
         if not self.bookName:

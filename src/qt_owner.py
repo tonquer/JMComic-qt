@@ -587,6 +587,34 @@ class QtOwner(Singleton):
         if foldChangeBack:
             w.FoldChange.connect(foldChangeBack)
 
+    def OpenCloudTagBlock(self):
+        return self.owner.navigationWidget.OpenForbidWords(initialTab=1)
+
+    def OpenFavoriteTags(self):
+        self.owner.SwitchWidget(self.owner.favoriteView, tab=1, refresh=True)
+
+    def OpenTrackedComics(self):
+        self.owner.SwitchWidget(self.owner.favoriteView, tab=2, refresh=True)
+
+    def OpenNotifications(self, tab=None):
+        kwargs = {"refresh": True}
+        if tab:
+            kwargs["tab"] = tab
+        self.owner.SwitchWidget(self.owner.notificationView, **kwargs)
+
+    def UpdateUnreadNotifications(self, unread):
+        normalized = self.user.SetUnreadNotifications(unread)
+        total = self.user.GetUnreadNotificationCount()
+        owner = self.owner if getattr(self, "_owner", None) else None
+        if owner is not None:
+            nav = getattr(owner, "navigationWidget", None)
+            if nav is not None and hasattr(nav, "UpdateUnreadCount"):
+                nav.UpdateUnreadCount(total)
+            notifView = getattr(owner, "notificationView", None)
+            if notifView is not None and hasattr(notifView, "SyncUnreadFromUserCache"):
+                notifView.SyncUnreadFromUserCache()
+        return normalized
+
     def OpenLocalFavoriteFold(self, bookIds="", moveBack=None, foldChangeBack=None):
         from view.user.local_favorite_fold_view import LocalFavoriteFoldView
         w = LocalFavoriteFoldView(QtOwner().owner, bookIds)

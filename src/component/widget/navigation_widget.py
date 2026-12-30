@@ -4,7 +4,7 @@ from datetime import datetime
 
 from PySide6.QtCore import Property, QRect, QFile, QEvent, QSize, QTimer
 from PySide6.QtGui import QPixmap, Qt, QIcon, QGuiApplication
-from PySide6.QtWidgets import QWidget, QCalendarWidget, QToolButton, QSizePolicy
+from PySide6.QtWidgets import QWidget, QCalendarWidget, QToolButton, QSizePolicy, QHBoxLayout, QLabel
 from PySide6.QtCore import QCoreApplication
 
 from component.scroll.vsync_pacer import VsyncEasingAnimation
@@ -38,9 +38,11 @@ class NavigationWidget(QWidget, Ui_Navigation, QtTaskBase):
         self._isUserLoggedIn = False
         self._avatarBytes = None
         self._navIconSpecs = ()
+        self._unreadNotifCount = 0
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setupUi(self)
         self._InitAuthorUpdateButton()
+        self._InitNotificationButton()
         self.setMinimumWidth(self.EXPANDED_WIDTH)
         self.setMaximumWidth(self.EXPANDED_WIDTH)
         self.resize(self.EXPANDED_WIDTH, 800)
@@ -92,6 +94,7 @@ class NavigationWidget(QWidget, Ui_Navigation, QtTaskBase):
         self._hasNewUpdate = False
         self._navIconSpecs = (
             (self.collectButton, "star"),
+            (self.notificationButton, "bell"),
             (self.authorUpdateButton, "user_bell"),
             (self.myCommentButton, "message_square"),
             (self.remoteHistoryButton, "clock"),
@@ -160,6 +163,68 @@ class NavigationWidget(QWidget, Ui_Navigation, QtTaskBase):
     def _RetranslateAuthorUpdate(self):
         self.authorUpdateButton.setText(QCoreApplication.translate("Navigation", "作者更新", None))
 
+    def _InitNotificationButton(self):
+        # 站内通知：插在"我的收藏"下面，带未读红点角标
+        btn = QToolButton(self.scrollAreaWidgetContents)
+        btn.setObjectName("notificationButton")
+        btn.setSizePolicy(QSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed))
+        btn.setMinimumSize(QSize(150, 40))
+        btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        btn.setIconSize(QSize(18, 18))
+        btn.setCheckable(True)
+        btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.buttonGroup.addButton(btn)
+
+        badgeLayout = QHBoxLayout(btn)
+        badgeLayout.setContentsMargins(0, 0, 10, 0)
+        badgeLayout.setSpacing(0)
+        badgeLayout.addStretch(1)
+        badge = QLabel("", btn)
+        badge.setObjectName("notificationUnreadBadge")
+        badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        badge.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        badge.setStyleSheet(
+            "QLabel#notificationUnreadBadge {"
+            " background-color: #EF4444; color: #FFFFFF;"
+            " border-radius: 9px; min-width: 18px; min-height: 18px; max-height: 18px;"
+            " padding: 0px 5px; font-size: 11px; font-weight: 700;"
+            "}"
+        )
+        badge.setVisible(False)
+        badgeLayout.addWidget(badge)
+
+        index = self.verticalLayout_3.indexOf(self.collectButton)
+        self.verticalLayout_3.insertWidget(index + 1, btn)
+        self.notificationButton = btn
+        self.notificationBadge = badge
+        self._RetranslateNotificationButton()
+
+    def _RetranslateNotificationButton(self):
+        self.notificationButton.setText(Str.GetStr(Str.NotificationCenter) or "站内通知")
+        self._SyncNotificationBadge()
+
+    def UpdateUnreadCount(self, count: int):
+        self._unreadNotifCount = max(0, int(count or 0))
+        self._SyncNotificationBadge()
+        self._RefreshNavIcons()
+
+    def _SyncNotificationBadge(self):
+        if not hasattr(self, "notificationBadge"):
+            return
+        cnt = self._unreadNotifCount
+        if cnt > 0:
+            self.notificationBadge.setText("99+" if cnt > 99 else str(cnt))
+            self.notificationBadge.setVisible(not self._isCollapsed)
+        else:
+            self.notificationBadge.setText("")
+            self.notificationBadge.setVisible(False)
+        if self._isCollapsed:
+            baseText = self.notificationButton.text()
+            tip = f"{baseText} ({cnt})" if cnt > 0 else baseText
+            self.notificationButton.setToolTip(tip)
+        else:
+            self.notificationButton.setToolTip("")
+
     def _getNavWidth(self):
         return self.width()
 
@@ -221,6 +286,7 @@ class NavigationWidget(QWidget, Ui_Navigation, QtTaskBase):
             btn.setToolTip(btn.text() if collapsed else "")
             btn.style().unpolish(btn)
             btn.style().polish(btn)
+        self._SyncNotificationBadge()
         self._RefreshNavIcons()
 
     def _OnWidthAniFinished(self):
@@ -259,6 +325,8 @@ class NavigationWidget(QWidget, Ui_Navigation, QtTaskBase):
         for btn, iconName in self._navIconSpecs:
             if btn is self.helpButton and self._hasNewUpdate:
                 btn.setIcon(QtOwner().globalNewIcon)
+            elif btn is self.notificationButton and self._unreadNotifCount > 0 and self._isCollapsed:
+                btn.setIcon(RenderStatefulSvgIcon("bell_dot", normalColor, activeColor, iconPx))
             else:
                 btn.setIcon(RenderStatefulSvgIcon(iconName, normalColor, activeColor, iconPx))
 
@@ -306,10 +374,13 @@ class NavigationWidget(QWidget, Ui_Navigation, QtTaskBase):
         Ui_Navigation.retranslateUi(self, self)
         if hasattr(self, "authorUpdateButton"):
             self._RetranslateAuthorUpdate()
+        if hasattr(self, "notificationButton"):
+            self._RetranslateNotificationButton()
         self.UpdateFilterStr()
         if self._isCollapsed:
             for btn, _ in self._navIconSpecs:
                 btn.setToolTip(btn.text())
+            self._SyncNotificationBadge()
 
     def RefrshTheme(self):
         self.proxyName.update_theme()
@@ -383,6 +454,14 @@ class NavigationWidget(QWidget, Ui_Navigation, QtTaskBase):
         return
 
     def Logout(self):
+        # 在清空本地登录态之前派发原生登出请求 (POST /logout)，确保携带当前 Authorization 与 AVS Cookie
+        if QtOwner().user.isLogin and (
+            QtOwner().user.token or QtOwner().user.cookie or QtOwner().user.sessionId
+        ):
+            try:
+                self.AddHttpTask(req.LogoutReq2())
+            except Exception as es:
+                Log.Warn("send LogoutReq2 failed: {}".format(es))
         # 清的是 QtOwner 持有的那个真实会话对象；User() 会新建一个
         # 临时对象，清它等于什么都没做，token 和 cookie 都还在
         QtOwner().user.Logout()
@@ -419,6 +498,8 @@ class NavigationWidget(QWidget, Ui_Navigation, QtTaskBase):
             self.tmpSignView = None
         config.LoginUserName = ""
         self.pushButton.setText(Str.GetStr(Str.Login))
+        if hasattr(self, "UpdateUnreadCount"):
+            self.UpdateUnreadCount(0)
 
         # 清掉界面上已经加载的该账号数据（收藏、历史、评论），磁盘上的数据不受影响
         try:
@@ -447,7 +528,25 @@ class NavigationWidget(QWidget, Ui_Navigation, QtTaskBase):
 
         self.pushButton.setText(Str.GetStr(Str.LoginOut))
         self.AddHttpTask(req.GetDailyReq2(user.uid), self.GetSignDailyBack)
+        self.AddHttpTask(req.GetFavoriteTagsReq2(), self.GetFavoriteTagsBack)
+        self.AddHttpTask(req.GetNotificationsUnreadReq2(), self.GetUnreadNotifBack)
     #     self.AddHttpTask(req.GetUserInfoReq(), self.UpdateUserBack)
+
+    def GetUnreadNotifBack(self, raw):
+        if raw.get("st") == Status.Ok and QtOwner().user.isLogin:
+            QtOwner().UpdateUnreadNotifications(raw.get("unread") or {})
+
+    def GetFavoriteTagsBack(self, raw):
+        if raw.get("st") == Status.Ok and QtOwner().user.isLogin:
+            QtOwner().user.SetFavoriteTags(raw.get("tags") or [])
+            owner = QtOwner().owner
+            if owner is not None:
+                favView = getattr(owner, "favoriteView", None)
+                if favView is not None and hasattr(favView, "tagFavoriteWidget"):
+                    favView.tagFavoriteWidget.SyncFromUserCache()
+                catView = getattr(owner, "categoryView", None)
+                if catView is not None and hasattr(catView, "SyncFavoriteTagsFromCache"):
+                    catView.SyncFavoriteTagsFromCache()
 
     def HourTimeOut(self):
         Log.Info("check_next_sign")
@@ -456,6 +555,7 @@ class NavigationWidget(QWidget, Ui_Navigation, QtTaskBase):
             return
         user = QtOwner().user
         self.AddHttpTask(req.GetDailyReq2(user.uid), self.GetSignDailyBack)
+        self.AddHttpTask(req.GetNotificationsUnreadReq2(), self.GetUnreadNotifBack)
 
     def GetSignDailyBack(self, raw):
         st = raw["st"]
@@ -590,14 +690,15 @@ class NavigationWidget(QWidget, Ui_Navigation, QtTaskBase):
         self.helpButton.setIcon(QtOwner().globalNewIcon)
         return
 
-    def OpenForbidWords(self, bookId=""):
+    def OpenForbidWords(self, bookId="", initialTab=0):
         from view.tool.forbid_words_view import ForbidWordsView
-        w = ForbidWordsView(QtOwner().owner, self, bookId)
+        w = ForbidWordsView(QtOwner().owner, self, bookId, initialTab=initialTab)
 
         w.show()
         w.AddFold.connect(self.AddCategory)
         w.DelFold.connect(self.DelCategory)
         w.MoveOkBack.connect(self.MoveCategory)
+        return w
 
     def AddCategory(self, words):
         if words in Setting.AddForbidWords.value:

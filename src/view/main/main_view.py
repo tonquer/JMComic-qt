@@ -59,6 +59,9 @@ class MainView(Main, QtTaskBase):
         from view.user.author_update_view import AuthorUpdateView
         self.authorUpdateView = AuthorUpdateView()
         self.subStackWidget.addWidget(self.authorUpdateView)
+        from view.user.notification_view import NotificationView
+        self.notificationView = NotificationView()
+        self.subStackWidget.addWidget(self.notificationView)
         self.__initWidget()
 
         # 窗口切换相关
@@ -155,6 +158,7 @@ class MainView(Main, QtTaskBase):
         self.navigationWidget.settingButton.clicked.connect(partial(self.SwitchWidgetByIndex, self.subStackWidget.indexOf(self.settingView)))
         self.navigationWidget.searchButton.clicked.connect(partial(self.SwitchWidgetAndClear, self.subStackWidget.indexOf(self.searchView)))
         self.navigationWidget.collectButton.clicked.connect(partial(self.SwitchWidgetAndClear, self.subStackWidget.indexOf(self.favoriteView)))
+        self.navigationWidget.notificationButton.clicked.connect(partial(self.SwitchWidgetAndClear, self.subStackWidget.indexOf(self.notificationView)))
         self.navigationWidget.authorUpdateButton.clicked.connect(partial(self.SwitchWidgetAndClear, self.subStackWidget.indexOf(self.authorUpdateView)))
         self.navigationWidget.helpButton.clicked.connect(partial(self.SwitchWidgetByIndex, self.subStackWidget.indexOf(self.helpView)))
         self.navigationWidget.commentButton.clicked.connect(partial(self.SwitchWidgetAndClear, self.subStackWidget.indexOf(self.allCommentView)))
@@ -208,6 +212,7 @@ class MainView(Main, QtTaskBase):
         self.favoriteView.retranslateUi(self.favoriteView)
         self.localFavoriteView.retranslateUi(self.localFavoriteView)
         self.authorUpdateView.retranslateUi(self.authorUpdateView)
+        self.notificationView.retranslateUi(self.notificationView)
         self.localReadView.retranslateUi(self.localReadView)
         self.localReadAllView.retranslateUi(self.localReadAllView)
         self.localReadEpsView.retranslateUi(self.localReadEpsView)
@@ -295,7 +300,6 @@ class MainView(Main, QtTaskBase):
         self.searchView.InitWord()
         self.msgLabel = MsgLabel(self)
         self.msgLabel.hide()
-        # self.AddHttpTask(req.LoginCheck301Req(), callBack=self.LoginCheckBack)
         # QtReadImgPoolManager().Init()
 
         if not Setting.SavePath.value or not Setting.IsInitSave.value:
@@ -306,9 +310,6 @@ class MainView(Main, QtTaskBase):
             self.OpenLoginView()
 
         TaskCache().Init()
-
-    # def LoginCheckBack(self, raw):
-    #     self.AddHttpTask(req.LoginPreReq())
 
     def ClearTabBar(self):
         for toolButton in self.toolButtons:
@@ -348,6 +349,15 @@ class MainView(Main, QtTaskBase):
         isDark = Setting.ThemeIndex.autoValue == 1
         iconColor = "#CBD5E1" if isDark else "#475569"
         self.menuButton.setIcon(RenderSvgIcon("sidebar", iconColor, 18))
+        favoriteView = getattr(self, "favoriteView", None)
+        if favoriteView is not None and hasattr(favoriteView, "RefreshTheme"):
+            favoriteView.RefreshTheme()
+        categoryView = getattr(self, "categoryView", None)
+        if categoryView is not None and hasattr(categoryView, "RefreshTheme"):
+            categoryView.RefreshTheme()
+        notificationView = getattr(self, "notificationView", None)
+        if notificationView is not None and hasattr(notificationView, "RefreshTheme"):
+            notificationView.RefreshTheme()
 
     def OpenLoginView(self):
         self.navigationWidget.OpenLoginView()
@@ -379,6 +389,16 @@ class MainView(Main, QtTaskBase):
         if favoriteView is not None:
             favoriteView.folderDict.clear()
             favoriteView.ClearFolder()
+            if hasattr(favoriteView, "tagFavoriteWidget"):
+                favoriteView.tagFavoriteWidget.Clear()
+            if hasattr(favoriteView, "trackedComicsWidget"):
+                favoriteView.trackedComicsWidget.Clear()
+        notificationView = getattr(self, "notificationView", None)
+        if notificationView is not None and hasattr(notificationView, "Clear"):
+            notificationView.Clear()
+        categoryView = getattr(self, "categoryView", None)
+        if categoryView is not None and hasattr(categoryView, "ClearFavoriteTags"):
+            categoryView.ClearFavoriteTags()
         return
 
     def SwitchWidgetNext(self):

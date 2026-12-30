@@ -118,9 +118,7 @@ class Server(Singleton):
         self.threadHandler = 0
         self.threadNum = config.SpeedThreadNum
         self.speedThreadNum = 8
-
-        from config.setting import Setting
-        self.downloadNum = max(1, Setting.MultiNum.value)
+        self.downloadNum = config.DownloadThreadNum
 
         self._httpPool = None
         self._downloadPool = None
@@ -300,7 +298,7 @@ class Server(Singleton):
                 return
 
             method = task.req.method.lower()
-            if method in ("post", "post2"):
+            if method in ("post", "post2", "post_json"):
                 await self.Post(task, index)
             elif method in ("get", "get2"):
                 await self.Get(task, index)
@@ -343,7 +341,10 @@ class Server(Singleton):
             "timeout": task.timeout,
         }
         if method == "post":
-            kwargs["data"] = request.params
+            if request.json:
+                kwargs["data"] = request.json
+            else:
+                kwargs["data"] = request.params
         if method in ("get", "post") and request.cookies:
             kwargs["cookies"] = request.cookies
 

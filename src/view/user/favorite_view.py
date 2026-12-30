@@ -10,6 +10,8 @@ from task.qt_task import QtTaskBase
 from tools.book import FavoriteInfo
 from tools.status import Status
 from tools.str import Str
+from view.user.tag_favorite_widget import TagFavoriteWidget
+from view.user.tracked_comics_widget import TrackedComicsWidget
 
 
 class FavoriteView(QtWidgets.QWidget, Ui_Favorite, QtTaskBase):
@@ -18,6 +20,27 @@ class FavoriteView(QtWidgets.QWidget, Ui_Favorite, QtTaskBase):
         Ui_Favorite.__init__(self)
         QtTaskBase.__init__(self)
         self.setupUi(self)
+
+        # 将漫画收藏迁入 Tab 0，并新增 Tab 1（云端标签收藏），保持原有控件属性与逻辑不变
+        self.tabWidget = QtWidgets.QTabWidget(self)
+        self.tabWidget.setObjectName("favoriteTabWidget")
+        self.comicTab = QtWidgets.QWidget(self.tabWidget)
+        comicLayout = QtWidgets.QVBoxLayout(self.comicTab)
+        comicLayout.setContentsMargins(0, 6, 0, 0)
+        comicLayout.setSpacing(6)
+        self.gridLayout_2.removeItem(self.gridLayout_3)
+        self.gridLayout_2.removeItem(self.gridLayout_4)
+        comicLayout.addLayout(self.gridLayout_3, 1)
+        comicLayout.addLayout(self.gridLayout_4)
+
+        self.tagFavoriteWidget = TagFavoriteWidget(self.tabWidget)
+        self.tagFavoriteWidget.tagsUpdated.connect(self._OnFavoriteTagsUpdated)
+        self.trackedComicsWidget = TrackedComicsWidget(self.tabWidget)
+        self.tabWidget.addTab(self.comicTab, Str.GetStr(Str.ComicFavoriteTab) or "漫画收藏")
+        self.tabWidget.addTab(self.tagFavoriteWidget, Str.GetStr(Str.TagFavoriteTab) or "标签收藏")
+        self.tabWidget.addTab(self.trackedComicsWidget, Str.GetStr(Str.SerTrackTab) or "连载追更")
+        self.gridLayout_2.addWidget(self.tabWidget, 0, 0, 1, 1)
+        self.tabWidget.currentChanged.connect(self._OnTabChanged)
 
         self.dealCount = 0
         self.dirty = False
@@ -43,12 +66,54 @@ class FavoriteView(QtWidgets.QWidget, Ui_Favorite, QtTaskBase):
         self.folderBox.currentIndexChanged.connect(self.RefreshDataFocus)
         self.folderDict = {}
 
+    def retranslateUi(self, Favorite):
+        Ui_Favorite.retranslateUi(self, Favorite)
+        if hasattr(self, "tabWidget"):
+            self.tabWidget.setTabText(0, Str.GetStr(Str.ComicFavoriteTab) or "漫画收藏")
+            self.tabWidget.setTabText(1, Str.GetStr(Str.TagFavoriteTab) or "标签收藏")
+            self.tabWidget.setTabText(2, Str.GetStr(Str.SerTrackTab) or "连载追更")
+        if hasattr(self, "tagFavoriteWidget"):
+            self.tagFavoriteWidget.Retranslate()
+        if hasattr(self, "trackedComicsWidget"):
+            self.trackedComicsWidget.Retranslate()
+
+    def RefreshTheme(self):
+        if hasattr(self, "tagFavoriteWidget"):
+            self.tagFavoriteWidget.RefreshTheme()
+        if hasattr(self, "trackedComicsWidget"):
+            self.trackedComicsWidget.RefreshTheme()
+
+    def _OnFavoriteTagsUpdated(self):
+        owner = QtOwner().owner
+        categoryView = getattr(owner, "categoryView", None) if owner is not None else None
+        if categoryView is not None and hasattr(categoryView, "SyncFavoriteTagsFromCache"):
+            categoryView.SyncFavoriteTagsFromCache()
+
+    def _OnTabChanged(self, index):
+        if not (QtOwner().user.isLogin or config.LoginUserName):
+            return
+        if index == 1:
+            self.tagFavoriteWidget.EnsureLoaded(force=False)
+        elif index == 2:
+            self.trackedComicsWidget.EnsureLoaded(force=False)
+        elif index == 0 and self.bookList.count() <= 0:
+            self.RefreshDataFocus()
+
     def SwitchCurrent(self, **kwargs):
         refresh = kwargs.get("refresh")
-        if not config.LoginUserName:
+        tab = kwargs.get("tab")
+        if not (QtOwner().user.isLogin or config.LoginUserName):
             QtOwner().ShowError(Str.GetStr(Str.NotLogin))
             return
-        if refresh or self.bookList.count() <= 0:
+        if tab in (0, 1, 2) and self.tabWidget.currentIndex() != tab:
+            old = self.tabWidget.blockSignals(True)
+            self.tabWidget.setCurrentIndex(tab)
+            self.tabWidget.blockSignals(old)
+        if self.tabWidget.currentIndex() == 1:
+            self.tagFavoriteWidget.EnsureLoaded(force=bool(refresh))
+        elif self.tabWidget.currentIndex() == 2:
+            self.trackedComicsWidget.EnsureLoaded(force=bool(refresh))
+        elif refresh or self.bookList.count() <= 0:
             self.RefreshDataFocus()
 
     # def UpdatePageNum(self):

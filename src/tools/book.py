@@ -136,6 +136,7 @@ class BookBaseInfo(object):
         # self.tagStr = ""
         self.price = 0
         self.purchased = False
+        self.isLiked = False
 
     @property
     def id(self):
@@ -173,6 +174,8 @@ class BookBaseInfo(object):
             self.actorList = o.actorList
         if o.category:
             self.category = o.category
+        if getattr(o, "isLiked", False):
+            self.isLiked = True
         if o.updateDate:
             self.updateDate = o.updateDate
         if o.addTime:

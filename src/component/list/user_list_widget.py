@@ -91,7 +91,16 @@ class UserListWidget(BaseListWidget):
         super().showEvent(event)
         QTimer.singleShot(0, self.UpdateAllItemSizes)
 
-    def AddUserItem(self, info, floor, isSub=False, subCommentCallBack=None, hideKillButton=False, likeCallBack=None):
+    def AddUserItem(
+        self,
+        info,
+        floor,
+        isSub=False,
+        subCommentCallBack=None,
+        hideKillButton=False,
+        likeCallBack=None,
+        delCallBack=None,
+    ):
         index = self.count()
         widget = CommentItemWidget(self)
         widget.index = index
@@ -116,6 +125,7 @@ class UserListWidget(BaseListWidget):
             subComments = list(info.get("subComments") or [])
             linkId = ""
             linkName = ""
+            commentUid = str(user.get("_id", "") or info.get("uid", "") or "")
         else:
             content = getattr(info, "content", "") or ""
             name = getattr(info, "name", "") or ""
@@ -129,6 +139,7 @@ class UserListWidget(BaseListWidget):
             url = getattr(info, "headUrl", "") or ""
             linkId = str(getattr(info, "linkBookId", "") or "")
             linkName = getattr(info, "linkBookName", "") or ""
+            commentUid = str(getattr(info, "uid", "") or "")
 
         widget.linkId = linkId
         if widget.linkId and widget.linkId != "0":
@@ -148,6 +159,18 @@ class UserListWidget(BaseListWidget):
             widget.starButton.clicked.connect(partial(likeCallBack, cid))
 
         widget.id = cid
+        widget.uid = commentUid
+        currentUid = str(getattr(getattr(QtOwner(), "user", None), "uid", "") or "").strip()
+        canDelete = bool(
+            delCallBack
+            and not hideKillButton
+            and cid
+            and not str(cid).startswith("local_")
+            and currentUid
+            and commentUid
+            and str(commentUid).strip() == currentUid
+        )
+        widget.SetDeleteCallback(delCallBack if canDelete else None)
         widget.commentLabel.setText(content)
         widget.nameLabel.setText(name)
         widget.levelLabel.setText("Lv{}".format(level))
@@ -174,6 +197,34 @@ class UserListWidget(BaseListWidget):
         widget.PicLoad.connect(self.LoadingPicture)
         widget.HeightChanged.connect(partial(self.UpdateItemSizeByWidget, widget))
         return widget
+
+    def RemoveComment(self, widget=None, commentId=""):
+        targetRow = -1
+        for row in range(self.count()):
+            item = self.item(row)
+            if item is None:
+                continue
+            rowWidget = self.itemWidget(item)
+            if widget is not None and rowWidget is widget:
+                targetRow = row
+                break
+            if commentId and rowWidget is not None and str(getattr(rowWidget, "id", "")) == str(commentId):
+                targetRow = row
+                break
+        if targetRow < 0:
+            return False
+        item = self.takeItem(targetRow)
+        if item is not None:
+            del item
+        for row in range(self.count()):
+            it = self.item(row)
+            w = self.itemWidget(it) if it is not None else None
+            if w is not None:
+                w.index = row
+        self.updateGeometries()
+        if self.vScrollBar is not None:
+            self.vScrollBar.ResetValue(self.vScrollBar.value())
+        return True
 
     def LoadSubCommentAvatar(self, rowWidget):
         if rowWidget is None or not isValid(rowWidget) or not rowWidget.url or not config.IsLoadingPicture:

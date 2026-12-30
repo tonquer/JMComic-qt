@@ -5,7 +5,9 @@ from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QScrollBar
 
 from component.scroll.vsync_pacer import (
+    ComputeWheelMinSpeed,
     DwmVsyncPacer as _DwmVsyncPacer,
+    GetTargetRefreshRate,
     GetWidgetRefreshRate,
     VsyncTicker,
 )
@@ -57,7 +59,7 @@ class SmoothScrollBar(QScrollBar):
                     pass
 
     def _GetRefreshRate(self) -> float:
-        return GetWidgetRefreshRate(self)
+        return GetTargetRefreshRate(self)
 
     def _UpdateTimerInterval(self) -> int:
         return self.__ticker._UpdateTimerInterval()
@@ -88,12 +90,22 @@ class SmoothScrollBar(QScrollBar):
                 vp = None
 
         if useSubPixel:
-            physStepPerFrame = max(1, int(round(120.0 / hz)))
-            minSpeed = (physStepPerFrame * hz) / dpr
+            minSpeed = ComputeWheelMinSpeed(hz, dpr)
             snapEps = min(self.SNAP_EPSILON, 0.5 / dpr)
         else:
-            stepPerFrame = max(1, int(round(120.0 / hz)))
-            minSpeed = stepPerFrame * hz
+            try:
+                barDpr = max(1.0, float(self.devicePixelRatioF() or 1.0))
+            except RuntimeError:
+                barDpr = 1.0
+            if barDpr > 1.25 + 1e-6:
+                if hz <= 75.0:
+                    logicalStep = max(1, int(round(120.0 / (hz * barDpr))))
+                    minSpeed = logicalStep * hz
+                else:
+                    frameDiv = max(1, int(round((hz * barDpr) / 120.0)))
+                    minSpeed = hz / frameDiv
+            else:
+                minSpeed = ComputeWheelMinSpeed(hz, 1.0)
             snapEps = self.SNAP_EPSILON
 
         diff = clampedTarget - self.__currentPos

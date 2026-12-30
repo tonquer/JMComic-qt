@@ -29,6 +29,12 @@ class MyCommentView(CommentWidget):
         CommentWidget.retranslateUi(self, Comment)
         self.setWindowTitle(Str.GetStr(Str.MyComment))
 
+    def _ResolveCommentAid(self, linkBookId: str = "") -> str:
+        aid = str(linkBookId or "").strip()
+        if aid and aid != "0":
+            return aid
+        return ""
+
     def LoadComment(self):
         QtOwner().ShowLoading()
         self.AddHttpTask(req.GetMyCommentReq2(self.bookId, self.listWidget.page), self.GetCommentBack, self.listWidget.page)

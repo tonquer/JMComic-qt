@@ -6,8 +6,10 @@ from PySide6.QtGui import QFont, QIcon, QPixmap, QTextDocument, QTextOption
 
 from component.label.head_label import HeadLabel
 from config import config
+from config.setting import Setting
 from qt_owner import QtOwner
 from tools.str import Str
+from tools.svg_icon import RenderSvgIcon
 from tools.tool import ToolUtil
 
 
@@ -46,6 +48,7 @@ def MeasureLabelHeight(label: QtWidgets.QLabel, width: int) -> int:
 class SubCommentRowWidget(QtWidgets.QFrame):
     PicLoad = Signal(object)
     LikeClicked = Signal(str)
+    DeleteClicked = Signal(str, str)
 
     AVATAR_SIZE = 44
 
@@ -80,6 +83,8 @@ class SubCommentRowWidget(QtWidgets.QFrame):
             self.url = ToolUtil.GetRealUrl(url, path)
             self.isLiked = bool(info.get("isLiked"))
             dayStr = ToolUtil.GetUpdateStr(createdTime) if createdTime else ""
+            commentUid = str(uid or info.get("uid", "") or "")
+            linkId = str(info.get("aid", "") or "")
         else:
             uid = str(getattr(info, "id", "") or "")
             name = str(getattr(info, "name", "") or "")
@@ -93,8 +98,12 @@ class SubCommentRowWidget(QtWidgets.QFrame):
             likesCount = getattr(info, "like", "")
             self.url = str(getattr(info, "headUrl", "") or "")
             self.isLiked = False
+            commentUid = str(getattr(info, "uid", "") or "")
+            linkId = str(getattr(info, "linkBookId", "") or "")
 
         self.id = commentId
+        self.commentUid = commentUid
+        self.linkId = linkId
         self.path = ToolUtil.GetRealPath(uid, "user")
         self.character = character
         self.pictureData = None
@@ -202,6 +211,63 @@ class SubCommentRowWidget(QtWidgets.QFrame):
         if likesCount == "":
             self.starButton.hide()
         actionRow.addWidget(self.starButton)
+
+        self.deleteButton = QtWidgets.QToolButton(self)
+        self.deleteButton.setObjectName("subDeleteButton")
+        self.deleteButton.setCursor(Qt.PointingHandCursor)
+        isDark = Setting.ThemeIndex.autoValue == 1
+        if isDark:
+            delFg = "#FCA5A5"
+            delIcon = "#F87171"
+            delBg = "rgba(239, 68, 68, 0.16)"
+            delHoverBg = "rgba(239, 68, 68, 0.28)"
+            delPressedBg = "rgba(239, 68, 68, 0.38)"
+            delBorder = "rgba(248, 113, 113, 0.55)"
+        else:
+            delFg = "#DC2626"
+            delIcon = "#DC2626"
+            delBg = "rgba(239, 68, 68, 0.10)"
+            delHoverBg = "rgba(239, 68, 68, 0.18)"
+            delPressedBg = "rgba(239, 68, 68, 0.28)"
+            delBorder = "rgba(220, 38, 38, 0.45)"
+        self.deleteButton.setIcon(RenderSvgIcon("trash", delIcon, 14))
+        self.deleteButton.setIconSize(QSize(14, 14))
+        self.deleteButton.setMinimumHeight(24)
+        self.deleteButton.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.deleteButton.setText(Str.GetStr(Str.Delete))
+        self.deleteButton.setToolTip(Str.GetStr(Str.Delete))
+        self.deleteButton.setStyleSheet(
+            f"QToolButton#subDeleteButton {{"
+            f" color: {delFg};"
+            f" background-color: {delBg};"
+            f" border: 1px solid {delBorder};"
+            f" border-radius: 6px;"
+            f" height: auto;"
+            f" min-height: 20px;"
+            f" padding: 2px 8px;"
+            f" margin: 0px;"
+            f" font-size: 12px;"
+            f" font-weight: 600;"
+            f"}}"
+            f"QToolButton#subDeleteButton:hover {{"
+            f" background-color: {delHoverBg};"
+            f" border: 1px solid {delFg};"
+            f"}}"
+            f"QToolButton#subDeleteButton:pressed {{"
+            f" background-color: {delPressedBg};"
+            f"}}"
+        )
+        self.deleteButton.clicked.connect(self._OnDeleteClicked)
+        currentUid = str(getattr(getattr(QtOwner(), "user", None), "uid", "") or "").strip()
+        canDelete = bool(
+            self.id
+            and not str(self.id).startswith("local_")
+            and currentUid
+            and self.commentUid
+            and str(self.commentUid).strip() == currentUid
+        )
+        self.deleteButton.setVisible(canDelete)
+        actionRow.addWidget(self.deleteButton)
         actionRow.addStretch(1)
 
         rightCol.addLayout(actionRow)
@@ -212,6 +278,10 @@ class SubCommentRowWidget(QtWidgets.QFrame):
     def _OnLikeClicked(self):
         if self.id:
             self.LikeClicked.emit(self.id)
+
+    def _OnDeleteClicked(self):
+        if self.id:
+            self.DeleteClicked.emit(self.id, self.linkId)
 
     def _ApplyLikeVisual(self, isLike: bool):
         if isLike:
@@ -288,6 +358,7 @@ class SubCommentPanel(QtWidgets.QFrame):
     CollapseRequested = Signal()
     SendReplyRequested = Signal(str)
     LikeSubCommentRequested = Signal(str)
+    DeleteSubCommentRequested = Signal(str, str)
     AvatarLoadRequested = Signal(object)
     LayoutChanged = Signal()
 
@@ -460,6 +531,7 @@ class SubCommentPanel(QtWidgets.QFrame):
             row = SubCommentRowWidget(info, floor, self._listContainer)
             row.PicLoad.connect(self.AvatarLoadRequested.emit)
             row.LikeClicked.connect(self.LikeSubCommentRequested.emit)
+            row.DeleteClicked.connect(self.DeleteSubCommentRequested.emit)
             self._listLayout.addWidget(row)
             self.rows.append(row)
             if cid:

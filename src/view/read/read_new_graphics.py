@@ -5,7 +5,7 @@ from functools import partial
 from typing import TYPE_CHECKING
 
 from config import config
-from component.scroll.vsync_pacer import VsyncEasingAnimation, VsyncTicker
+from component.scroll.vsync_pacer import ComputeWheelMinSpeed, VsyncEasingAnimation, VsyncTicker
 from qt_owner import QtOwner
 from task.task_download import FileData
 from tools.status import Status
@@ -81,7 +81,7 @@ class ReadNewGraphics(QGraphicsView):
     # 为什么必须限：默认预取窗口是 3+12=16 张，一次性全发会把连接池占满，
     # 真正马上要看的最近几张反而排在 16 个请求后面；而且慢请求会一直占着连接。
     # 限成 5 个后，滚到新位置时先把最近的 5 张发出去，完成一个再按距离补下一个。
-    # MAX_CONCURRENT_DOWNLOADS = config.DownloadThreadNum
+    MAX_CONCURRENT_DOWNLOADS = config.DownloadThreadNum
 
     # PIXMAP_BUDGET_MB = 2048    # 已解码位图的总预算（MB）
     # RAW_BUDGET_MB = 64        # 保留的原始压缩字节总预算（MB），用于位图回收后重解
@@ -298,10 +298,6 @@ class ReadNewGraphics(QGraphicsView):
         self.scrolledPastStart.connect(self.after_switch_last_eps)
         self.scrolledPastEnd.connect(self.after_switch_next_eps)
         self._scene.installEventFilter(self)
-
-    @property
-    def MAX_CONCURRENT_DOWNLOADS(self):
-        return max(1, Setting.MultiNum.value)
 
     @property
     def MAX_CONCURRENT_WAIFU2X(self):
@@ -1887,8 +1883,7 @@ class ReadNewGraphics(QGraphicsView):
             return
         step = diff * (1.0 - math.exp(-ReadNewScroller.WHEEL_SMOOTHING_RATE * dt))
         hz = self._sw_anim._GetRefreshRate()
-        phys_step_per_frame = max(1, int(round(120.0 / hz)))
-        min_step = ((phys_step_per_frame * hz) / dpr) * dt
+        min_step = ComputeWheelMinSpeed(hz, dpr) * dt
         if abs(step) < min_step:
             step = math.copysign(min(abs(diff), min_step), diff)
         self._page_scroll += step

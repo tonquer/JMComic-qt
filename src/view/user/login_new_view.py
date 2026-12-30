@@ -32,6 +32,8 @@ class LoginNewView(QtWidgets.QWidget, Ui_LoginNew, QtTaskBase):
         self.widget.setMinimumWidth(340)
         self.widget.setMaximumWidth(400)
         self._InitLoginMascot()
+        self._InitRegisterCardAndMascot()
+        self._InitChangePwdCardAndMascot()
         self.tabWidget.setCurrentIndex(0)
         self.tabWidget.currentChanged.connect(self.CheckInit)
         self.loginWidget = LoginNewWidget(self)
@@ -51,6 +53,10 @@ class LoginNewView(QtWidgets.QWidget, Ui_LoginNew, QtTaskBase):
         Ui_LoginNew.retranslateUi(self, self)
         if hasattr(self, "proxyWidget") and self.proxyWidget:
             self.proxyWidget.RefreshRouteBaseTexts()
+        if hasattr(self, "registerWidget") and self.registerWidget:
+            self.registerWidget.RefreshNativeUiTexts()
+        if hasattr(self, "userManagerWidget") and self.userManagerWidget:
+            self.userManagerWidget.RefreshNativeUiTexts()
 
     def SwitchCurrent(self, **kwargs):
         if not self.isInit:
@@ -70,6 +76,10 @@ class LoginNewView(QtWidgets.QWidget, Ui_LoginNew, QtTaskBase):
             self.proxyWidget.Init()
         elif self.tabWidget.currentIndex() == 1:
             self.registerWidget.Init()
+            self._UpdateRegisterMascotGeometry()
+        elif self.tabWidget.currentIndex() == 2:
+            self.userManagerWidget.Init()
+            self._UpdateChangePwdMascotGeometry()
         elif self.tabWidget.currentIndex() == 0:
             self.loginWidget.Init()
 
@@ -208,6 +218,284 @@ class LoginNewView(QtWidgets.QWidget, Ui_LoginNew, QtTaskBase):
             getattr(self, "_mascotOverlap", 0),
         )
 
+    def _ClearLayoutOnly(self, layout):
+        while layout.count() > 0:
+            item = layout.takeAt(0)
+            if item is None:
+                continue
+            subLayout = item.layout()
+            if subLayout is not None:
+                self._ClearLayoutOnly(subLayout)
+
+    def _InitRegisterCardAndMascot(self):
+        self._registerMascotOverlap = 5
+        self.label.setText("")
+        self.label.hide()
+        self.verPicture.hide()
+
+        # 让滚动区域撑满注册页，由内部弹性空白居中卡片（窗口较矮时可平滑滚动）
+        self.horizontalLayout_4.removeItem(self.horizontalSpacer_3)
+        self.horizontalLayout_4.removeItem(self.horizontalSpacer_4)
+        self.scrollArea_2.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
+        self.scrollAreaWidgetContents_2.setStyleSheet(
+            "QWidget#scrollAreaWidgetContents_2 { background-color: transparent; border: none; }"
+        )
+
+        # 拆出旧表单布局并保留控件，重排成与登录页一致的卡片结构
+        self._ClearLayoutOnly(self.verticalLayout_8)
+        self.verticalLayout_8.setSpacing(12)
+        self.verticalLayout_8.setContentsMargins(9, 9, 9, 9)
+
+        self.registerCard = QtWidgets.QWidget(self.scrollAreaWidgetContents_2)
+        self.registerCard.setObjectName("registerCard")
+        self.registerCard.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.registerCard.setMinimumWidth(340)
+        self.registerCard.setMaximumWidth(400)
+
+        cardLayout = QtWidgets.QVBoxLayout(self.registerCard)
+        cardLayout.setSpacing(10)
+        cardLayout.setContentsMargins(28, 24, 28, 28)
+
+        for fieldLabel, fieldEdit in (
+            (self.user, self.userEdit),
+            (self.name, self.nameEdit),
+            (self.passwd, self.passwdEdit),
+            (self.verLabel, self.verEdit),
+        ):
+            fieldLabel.setParent(self.registerCard)
+            fieldLabel.setMinimumSize(0, 0)
+            fieldLabel.setMaximumSize(16777215, 16777215)
+            fieldEdit.setParent(self.registerCard)
+            fieldEdit.setMinimumWidth(0)
+            cardLayout.addWidget(fieldLabel)
+            cardLayout.addWidget(fieldEdit)
+
+        genderLayout = QtWidgets.QHBoxLayout()
+        genderLayout.setSpacing(16)
+        self.gender_Male.setParent(self.registerCard)
+        self.gender_Female.setParent(self.registerCard)
+        genderLayout.addWidget(self.gender_Male)
+        genderLayout.addWidget(self.gender_Female)
+        genderLayout.addItem(
+            QtWidgets.QSpacerItem(40, 20, QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Minimum)
+        )
+        cardLayout.addLayout(genderLayout)
+
+        self.registerButton.setParent(self.registerCard)
+        cardLayout.addWidget(self.registerButton)
+
+        self._registerMascotPixmap = self._LoadMascotPixmap(":/png/icon/bika_register_mascot.png")
+        (
+            self.registerCardContainer,
+            self.registerMascotSpacer,
+            self.registerMascotLabel,
+        ) = self._WrapCardWithMascot(
+            self.scrollAreaWidgetContents_2,
+            self.registerCard,
+            "registerCardContainer",
+            "registerMascotSpacer",
+            "registerMascotLabel",
+            self._registerMascotPixmap,
+            self._registerMascotOverlap,
+        )
+
+        centerRow = QtWidgets.QHBoxLayout()
+        centerRow.addItem(
+            QtWidgets.QSpacerItem(40, 20, QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Minimum)
+        )
+        centerRow.addWidget(self.registerCardContainer)
+        centerRow.addItem(
+            QtWidgets.QSpacerItem(40, 20, QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Minimum)
+        )
+
+        self.verticalLayout_8.addItem(
+            QtWidgets.QSpacerItem(20, 40, QtWidgets.QSizePolicy.Policy.Minimum, QtWidgets.QSizePolicy.Policy.Expanding)
+        )
+        self.verticalLayout_8.addLayout(centerRow)
+        self.verticalLayout_8.addItem(
+            QtWidgets.QSpacerItem(20, 40, QtWidgets.QSizePolicy.Policy.Minimum, QtWidgets.QSizePolicy.Policy.Expanding)
+        )
+
+        self._UpdateRegisterMascotGeometry()
+
+    def _UpdateRegisterMascotGeometry(self):
+        self._UpdateCardMascotGeometry(
+            getattr(self, "registerMascotLabel", None),
+            getattr(self, "registerCard", None),
+            getattr(self, "_registerMascotOverlap", 0),
+        )
+
+    def _InitChangePwdCardAndMascot(self):
+        self._changePwdMascotOverlap = 5
+
+        # 隐藏旧版多段提示文字、外部链接与分割线
+        for oldWidget in (
+            self.label_7,
+            self.label_8,
+            self.commandLinkButton,
+            self.commandLinkButton2,
+            self.line,
+            self.label_2,
+            self.line_2,
+            self.label_4,
+            self.line_3,
+            self.label_11,
+            self.sendButton,
+        ):
+            oldWidget.hide()
+
+        # 让滚动区域撑满验证页并保持透明无边框，内部弹性空白居中卡片
+        self.horizontalLayout_8.removeItem(self.horizontalSpacer_5)
+        self.horizontalLayout_8.removeItem(self.horizontalSpacer_6)
+        self.scrollArea.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
+        self.scrollAreaWidgetContents.setStyleSheet(
+            "QWidget#scrollAreaWidgetContents { background-color: transparent; border: none; }"
+        )
+
+        self._ClearLayoutOnly(self.verticalLayout_7)
+        self.verticalLayout_7.setSpacing(12)
+        self.verticalLayout_7.setContentsMargins(9, 9, 9, 9)
+
+        self.changePwdCard = QtWidgets.QWidget(self.scrollAreaWidgetContents)
+        self.changePwdCard.setObjectName("changePwdCard")
+        self.changePwdCard.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.changePwdCard.setMinimumWidth(340)
+        self.changePwdCard.setMaximumWidth(400)
+
+        cardLayout = QtWidgets.QVBoxLayout(self.changePwdCard)
+        cardLayout.setSpacing(12)
+        cardLayout.setContentsMargins(28, 24, 28, 28)
+
+        # 顶部两页切换：邮箱验证 (RegisterConfirmReq2) / 找回密码 (ForgotPasswordReq2)
+        switchLayout = QtWidgets.QHBoxLayout()
+        switchLayout.setSpacing(8)
+        self.confirmTabBtn = QtWidgets.QPushButton(self.changePwdCard)
+        self.confirmTabBtn.setObjectName("confirmTabBtn")
+        self.confirmTabBtn.setMinimumHeight(34)
+        self.forgotTabBtn = QtWidgets.QPushButton(self.changePwdCard)
+        self.forgotTabBtn.setObjectName("forgotTabBtn")
+        self.forgotTabBtn.setMinimumHeight(34)
+        switchLayout.addWidget(self.confirmTabBtn, 1)
+        switchLayout.addWidget(self.forgotTabBtn, 1)
+        cardLayout.addLayout(switchLayout)
+
+        self.changePwdDivider = QtWidgets.QFrame(self.changePwdCard)
+        self.changePwdDivider.setObjectName("registerDivider")
+        self.changePwdDivider.setFixedHeight(1)
+        cardLayout.addWidget(self.changePwdDivider)
+
+        self.authActionStack = QtWidgets.QStackedWidget(self.changePwdCard)
+        self.authActionStack.setObjectName("authActionStack")
+        self.authActionStack.setStyleSheet("QStackedWidget#authActionStack { background-color: transparent; border: none; }")
+
+        # 第 0 页：邮箱验证 (RegisterConfirmReq2：验证码激活 / 重发验证信)
+        self.confirmPage = QtWidgets.QWidget(self.authActionStack)
+        self.confirmPage.setObjectName("confirmPage")
+        self.confirmPage.setStyleSheet("QWidget#confirmPage { background-color: transparent; border: none; }")
+        confirmLayout = QtWidgets.QVBoxLayout(self.confirmPage)
+        confirmLayout.setSpacing(10)
+        confirmLayout.setContentsMargins(0, 2, 0, 0)
+
+        subModeLayout = QtWidgets.QHBoxLayout()
+        subModeLayout.setSpacing(16)
+        self.confirmCodeRadio = QtWidgets.QRadioButton(self.confirmPage)
+        self.confirmCodeRadio.setObjectName("confirmCodeRadio")
+        self.confirmCodeRadio.setChecked(True)
+        self.resendCodeRadio = QtWidgets.QRadioButton(self.confirmPage)
+        self.resendCodeRadio.setObjectName("resendCodeRadio")
+        self.confirmSubGroup = QtWidgets.QButtonGroup(self)
+        self.confirmSubGroup.addButton(self.confirmCodeRadio, 0)
+        self.confirmSubGroup.addButton(self.resendCodeRadio, 1)
+        subModeLayout.addWidget(self.confirmCodeRadio)
+        subModeLayout.addWidget(self.resendCodeRadio)
+        subModeLayout.addItem(
+            QtWidgets.QSpacerItem(40, 20, QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Minimum)
+        )
+        confirmLayout.addLayout(subModeLayout)
+
+        for fieldLabel, fieldEdit in (
+            (self.label_3, self.verfyEdit),
+            (self.label_12, self.sendEdit),
+            (self.label_9, self.verfyPsEdit),
+        ):
+            fieldLabel.setParent(self.confirmPage)
+            fieldLabel.setMinimumSize(0, 0)
+            fieldLabel.setMaximumSize(16777215, 16777215)
+            fieldEdit.setParent(self.confirmPage)
+            fieldEdit.setMinimumWidth(0)
+            confirmLayout.addWidget(fieldLabel)
+            confirmLayout.addWidget(fieldEdit)
+
+        self.verfyButton.setParent(self.confirmPage)
+        self.verfyButton.setProperty("variant", "primary")
+        confirmLayout.addWidget(self.verfyButton)
+        confirmLayout.addStretch(1)
+        self.authActionStack.addWidget(self.confirmPage)
+
+        # 第 1 页：找回密码 (ForgotPasswordReq2)
+        self.forgotPage = QtWidgets.QWidget(self.authActionStack)
+        self.forgotPage.setObjectName("forgotPage")
+        self.forgotPage.setStyleSheet("QWidget#forgotPage { background-color: transparent; border: none; }")
+        forgotLayout = QtWidgets.QVBoxLayout(self.forgotPage)
+        forgotLayout.setSpacing(10)
+        forgotLayout.setContentsMargins(0, 2, 0, 0)
+
+        self.label_10.setParent(self.forgotPage)
+        self.label_10.setMinimumSize(0, 0)
+        self.label_10.setMaximumSize(16777215, 16777215)
+        self.resetEdit.setParent(self.forgotPage)
+        self.resetEdit.setMinimumWidth(0)
+        self.resetButton.setParent(self.forgotPage)
+        self.resetButton.setProperty("variant", "primary")
+        forgotLayout.addWidget(self.label_10)
+        forgotLayout.addWidget(self.resetEdit)
+        forgotLayout.addWidget(self.resetButton)
+        forgotLayout.addStretch(1)
+        self.authActionStack.addWidget(self.forgotPage)
+
+        cardLayout.addWidget(self.authActionStack)
+
+        self._changePwdMascotPixmap = self._LoadMascotPixmap(":/png/icon/bika_change_pwd.png")
+        (
+            self.changePwdCardContainer,
+            self.changePwdMascotSpacer,
+            self.changePwdMascotLabel,
+        ) = self._WrapCardWithMascot(
+            self.scrollAreaWidgetContents,
+            self.changePwdCard,
+            "changePwdCardContainer",
+            "changePwdMascotSpacer",
+            "changePwdMascotLabel",
+            self._changePwdMascotPixmap,
+            self._changePwdMascotOverlap,
+        )
+
+        centerRow = QtWidgets.QHBoxLayout()
+        centerRow.addItem(
+            QtWidgets.QSpacerItem(40, 20, QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Minimum)
+        )
+        centerRow.addWidget(self.changePwdCardContainer)
+        centerRow.addItem(
+            QtWidgets.QSpacerItem(40, 20, QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Minimum)
+        )
+
+        self.verticalLayout_7.addItem(
+            QtWidgets.QSpacerItem(20, 40, QtWidgets.QSizePolicy.Policy.Minimum, QtWidgets.QSizePolicy.Policy.Expanding)
+        )
+        self.verticalLayout_7.addLayout(centerRow)
+        self.verticalLayout_7.addItem(
+            QtWidgets.QSpacerItem(20, 40, QtWidgets.QSizePolicy.Policy.Minimum, QtWidgets.QSizePolicy.Policy.Expanding)
+        )
+
+        self._UpdateChangePwdMascotGeometry()
+
+    def _UpdateChangePwdMascotGeometry(self):
+        self._UpdateCardMascotGeometry(
+            getattr(self, "changePwdMascotLabel", None),
+            getattr(self, "changePwdCard", None),
+            getattr(self, "_changePwdMascotOverlap", 0),
+        )
+
     def _SetLoginMascotHide(self, isHide: bool):
         if not hasattr(self, "loginMascotLabel") or self.loginMascotLabel is None or self._mascotIsHiding == isHide:
             return
@@ -228,4 +516,8 @@ class LoginNewView(QtWidgets.QWidget, Ui_LoginNew, QtTaskBase):
         ):
             if watched in (getattr(self, "loginCardContainer", None), getattr(self, "widget", None)):
                 self._UpdateLoginMascotGeometry()
+            elif watched in (getattr(self, "registerCardContainer", None), getattr(self, "registerCard", None)):
+                self._UpdateRegisterMascotGeometry()
+            elif watched in (getattr(self, "changePwdCardContainer", None), getattr(self, "changePwdCard", None)):
+                self._UpdateChangePwdMascotGeometry()
         return super().eventFilter(watched, event)

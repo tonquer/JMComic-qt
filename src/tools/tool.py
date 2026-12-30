@@ -17,6 +17,8 @@ from lxml import etree
 
 from config import config
 from config.setting import Setting
+from tools.jm_crypto import JmCryptoTool
+from tools.jm_parser import JmParser
 from tools.langconv import Converter
 from tools.log import Log
 from tools.status import Status
@@ -700,331 +702,32 @@ class ToolUtil(object):
         return mat or "jpg"
 
 
-    @staticmethod
-    def ParseBookInfo(v):
-        from tools.book import BookInfo
-        b = BookInfo()
-        b.baseInfo.id = v.get("id")
-        b.baseInfo.author = v.get("author")
-        b.baseInfo.title = v.get("name")
-        b.baseInfo.coverUrl = "/media/albums/{}_3x4.jpg".format(b.baseInfo.id)
-        if isinstance(v.get("update_at"), int):
-            b.baseInfo.addTime = v.get("update_at")
-        if isinstance(v.get('update_at'), str) and v.get('update_at').isdigit():
-            b.baseInfo.addTime = int(v.get("update_at"))
-        category = v.get("category", {}).get("title")
-        if category:
-            b.baseInfo.category.append(category)
-        category = v.get("category_sub", {}).get("title")
-        if category:
-            b.baseInfo.category.append(category)
-        return b
+    # =========================================================================
+    # JM API 返回解析（已统一收敛到 tools.jm_parser.JmParser，此处仅保留兼容转发）
+    # =========================================================================
 
-    @staticmethod
-    def ParseBookList(rawList):
-        data = []
-        for v in rawList:
-            data.append(ToolUtil.ParseBookInfo(v))
-        return data
-
-    # 解析首页结果
-    @staticmethod
-    def ParseIndex2(result):
-        parseData = []
-        raw = json.loads(result)
-        for v in raw:
-            from tools.book import IndexInfo
-            info = IndexInfo()
-            bookList = ToolUtil.ParseBookList(v.get("content", []))
-            info.title = v.get("title", "")
-            info.id = v.get("id", "")
-            info.slug = v.get("slug", "")
-            info.type = v.get("type", "")
-            info.bookList = bookList
-            info.filter_val = v.get("filter_val", "")
-            parseData.append(info)
-        return parseData
-
-    # 解析最近更新
-    @staticmethod
-    def ParseLatest2(result):
-        raw = json.loads(result)
-        bookList = ToolUtil.ParseBookList(raw)
-        return bookList
-
-    @staticmethod
-    def ParseFavoritesReq2(result):
-        bookList = []
-        from tools.book import FavoriteInfo
-        f = FavoriteInfo()
-        raw = json.loads(result)
-        f.total = int(raw.get("total"))
-        f.count = int(raw.get("count"))
-        f.bookList = ToolUtil.ParseBookList(raw.get("list", []))
-        folderDict = {}
-        f.fold = folderDict
-        for v in raw.get("folder_list", []):
-            folderDict[v.get("name")] = v.get("FID")
-        return f
-
-    @staticmethod
-    def ParseMsgReq2(result):
-        raw = json.loads(result)
-        status = raw.get("status")
-        msg = raw.get("msg")
-        if status == "ok":
-            return Status.Ok, msg
-        return Status.Error, msg
-
-    @staticmethod
-    def ParseLogin2(result):
-        raw = json.loads(result)
-        from tools.user import User
-        u = User()
-        u.uid = raw.get("uid")
-        u.userName = raw.get("username")
-        u.title = raw.get("level_name")
-        u.level = raw.get("level")
-        u.coin = raw.get("coin")
-        u.gender = raw.get("gender")
-        u.favorites = raw.get('album_favorites')
-        u.canFavorites = raw.get('album_favorites_max')
-        u.exp = raw.get('exp', 0)
-        u.nex_exp = raw.get('nextLevelExp', 0)
-        u.jwttoken = raw.get('jwttoken')
-        return u
-
-    # 解析搜索结果
-    @staticmethod
-    def ParseSearch2(result):
-        raw = json.loads(result)
-        total = int(raw.get("total"))
-        bookList = ToolUtil.ParseBookList(raw.get("content", []))
-        return total, bookList
-
-    # 解析搜索结果
-    @staticmethod
-    def ParseRecommend2(result):
-        raw = json.loads(result)
-        # total = int(raw.get("total"))
-        bookList = ToolUtil.ParseBookList(raw.get("content", []))
-        return len(bookList), bookList
-
-    # 解析搜索结果
-    @staticmethod
-    def ParseCategory2(result):
-        raw = json.loads(result)
-        categoryList = []
-        for v in raw.get("categories", []):
-            from tools.book import Category
-            b = Category()
-            categoryId = v.get("id")
-            b.id = categoryId
-            b.name = v.get("name")
-            b.slug = v.get("slug")
-            b.type = v.get("type")
-            b.total = v.get("total_albums")
-            for v2 in v.get("sub_categories", []):
-                b2 = Category()
-                b2.id = v2.get("CID")
-                b2.name = v2.get("name")
-                b2.slug = v2.get("slug")
-                b.sub_categories.append(b2)
-            categoryList.append(b)
-        categoryTitle = OrderedDict()
-        for v in raw.get("blocks", []):
-            categoryTitle[v.get("title")] = v.get("content")
-        return categoryList, categoryTitle
-
-    # 解析搜索结果
-    @staticmethod
-    def ParseSearchCategory2(result):
-        raw = json.loads(result)
-        total = int(raw.get("total"))
-        bookList = ToolUtil.ParseBookList(raw.get("content", []))
-        return total, bookList
-
-    @staticmethod
-    def ParseBookInfo2(result):
-        raw = json.loads(result)
-        from tools.book import BookInfo, RelatedInfo
-        b = BookInfo()
-        bookId = raw["id"]
-        b.baseInfo.coverUrl = "/media/albums/{}_3x4.jpg".format(bookId)
-        b.baseInfo.bookId = bookId
-        if raw.get('series_id') and raw.get('series_id') != "0":
-            b.baseInfo.series_id = raw.get('series_id')
-        b.baseInfo.title = raw.get('name')
-        b.baseInfo.likes = raw.get('likes')
-        b.baseInfo.views = raw.get('total_views')
-        addTime = raw.get("addtime", "")
-        if isinstance(addTime, str) and addTime.isdigit():
-            b.baseInfo.addTime = int(addTime)
-
-        if raw.get('price'):
-            b.baseInfo.price = raw.get('price', 0)
-        if raw.get('purchased'):
-            b.baseInfo.purchased = raw.get('purchased', True)
-        b.baseInfo.authorList = raw.get("author")
-        b.baseInfo.tagList = raw.get("tags", [])
-        b.baseInfo.workList = raw.get("works", [])
-        b.baseInfo.actorList = raw.get("actors", [])
-        b.pageInfo.des = raw.get("description")
-        b.pageInfo.commentNum = int(raw.get("comment_total"))
-        isFavorite = raw.get("is_favorite")
-        for relatedDict in  raw.get("related_list", []):
-            related = BookInfo()
-            related.baseInfo.id = relatedDict.get("id", "")
-            related.baseInfo.coverUrl = "/media/albums/{}_3x4.jpg".format(related.id)
-            related.baseInfo.title = relatedDict.get("name", "")
-            related.baseInfo.author = [relatedDict.get("author", "")]
-            b.related_list.append(related)
-
-        from tools.book import BookEps
-        ## 264793不按sort顺序
-        series = raw.get("series", [])
-        if series:
-            for index, v in enumerate(series):
-                epsInfo = BookEps()
-                epsInfo.index = index
-                epsInfo.sort = int(v.get("sort"))
-                from tools.str import Str
-                if v.get("name"):
-                    epsInfo.title = Str.GetStr(Str.EpisodeTitleWithName).format(epsInfo.index+1, v.get("name"))
-                else:
-                    epsInfo.title = Str.GetStr(Str.EpisodeTitle).format(epsInfo.index+1)
-                epsInfo.epsId = v.get('id')
-                epsInfo.epsName = v.get("name")
-                b.pageInfo.epsInfo[epsInfo.index] = epsInfo
-        else:
-            from tools.str import Str
-            epsInfo = BookEps()
-            epsInfo.title = Str.GetStr(Str.EpisodeTitle).format(1)
-            epsInfo.epsUrl = "/photo/{}".format(bookId)
-            epsInfo.epsId = bookId
-            b.pageInfo.epsInfo[0] = epsInfo
-            # 单章本子：详情里直接带了图片列表，图片数就是总页数
-            images = raw.get("images")
-            if isinstance(images, list) and images:
-                b.pageInfo.pages = len(images)
-        return b, isFavorite
-
-    @staticmethod
-    def ParseBookEpsScramble(data):
-        try:
-            mo = re.search(r"(?<=var scramble_id = )\w+", data.decode("utf-8"))
-            return int(mo.group())
-        except Exception as es:
-            Log.Error(es)
-            return 220980
-
-    @staticmethod
-    def ParseBookEpsInfo2(result):
-        raw = json.loads(result)
-        from tools.book import BookEps
-        epsInfo = BookEps()
-        epsInfo.epsId = raw.get("id")
-        epsInfo.aid = raw.get("series_id")
-        epsInfo.epsName = raw.get("name")
-        for info in raw.get("series", []):
-            if str(info.get("id")) == str(epsInfo.epsId):
-                epsInfo.sort = int(info.get("sort"))
-        allIds = []
-        idMap = {}
-        for name in raw.get("images", []):
-            mo = re.search(r"\d+", name)
-            if not mo:
-                continue
-            picId = mo.group()
-            allIds.append(int(picId) -1)
-        for index, picId in enumerate(sorted(allIds)):
-                idMap[picId] = index
-        for name in raw.get("images", []):
-            mo = re.search(r"\d+", name)
-            if not mo:
-                continue
-            picId = mo.group()
-            index = idMap.get(int(picId)-1)
-            epsInfo.pictureName[index] = name.split(".")[0]
-            epsInfo.pictureUrl[index] = "/media/photos/{}/{}".format(epsInfo.epsId, name)
-        epsInfo.allIndex = sorted(epsInfo.pictureUrl.keys())
-        return epsInfo
-
-    # 解析搜索结果
-    @staticmethod
-    def ParseReadBook2(result):
-        raw = json.loads(result)
-        from tools.book import BookEps
-        epsInfo = BookEps()
-        epsInfo.epsId = raw.get("id")
-        epsInfo.series_id = raw.get("series_id")
-        epsInfo.epsName = raw.get("name")
-        # for info in raw.get("series", []):
-        #     if str(info.get("id")) == str(epsInfo.epsId):
-        #         epsInfo.sort = int(info.get("sort"))
-        allIds = []
-        idMap = {}
-        for v in raw.get("images", []):
-            page = v.get("page")
-            image = v.get("image")
-            allIds.append((page, image))
-
-        # for index, picId in enumerate(sorted(allIds)):
-        #     idMap[picId] = index
-        for index, v in enumerate(sorted(allIds, key=lambda a:a[0])):
-            _, image = v
-            mo = re.search(r"(?<=media/photos/{}/).*\?".format(epsInfo.epsId), image)
-            name = mo.group().strip("?")
-            epsInfo.pictureName[index] = name.split(".")[0]
-            epsInfo.pictureUrl[index] = "/media/photos/{}/{}".format(epsInfo.epsId, name)
-        epsInfo.allIndex = sorted(epsInfo.pictureUrl.keys())
-        epsInfo.scrambleId = raw.get("scramble_id", "")
-        return epsInfo
-
-    @staticmethod
-    def ParseBookComment(result):
-        raw = json.loads(result)
-        from tools.book import CommentInfo
-        commentList = []
-        total = int(raw.get("total", 0))
-        for v in raw.get("list", []):
-            b = CommentInfo()
-            b.id = v.get("CID")
-            b.uid = v.get("UID")
-            b.title = v.get("expinfo", {}).get("level_name")
-            b.level = v.get("expinfo", {}).get("level")
-            b.name = v.get("username")
-            photo = v.get("photo")
-            if photo != "nopic-Male.gif" and photo != "nopic-Female.gif":
-                b.headUrl = "/media/users/" + photo
-            b.content = v.get("content")
-            b.like = v.get("likes")
-            b.date = v.get("addtime")
-            b.linkBookName = v.get("name")
-            b.linkBookId = v.get("AID")
-            for v2 in v.get("replys", []):
-                b2 = CommentInfo()
-                b2.id = v2.get("CID")
-                b2.uid = v2.get("UID")
-                b2.title = v2.get("expinfo", {}).get("level_name")
-                b2.level = v2.get("expinfo", {}).get("level")
-                b2.name = v2.get("username")
-                photo = v2.get("photo")
-                if photo != "nopic-Male.gif" and photo != "nopic-Female.gif":
-                    b2.headUrl = "/media/users/" + photo
-                b2.content = v2.get("content")
-                b2.like = v2.get("likes")
-                b2.date = v2.get("addtime")
-                b2.linkBookName = v2.get("name")
-                b2.linkBookId = v2.get("AID")
-                b.subComments.append(b2)
-            commentList.append(b)
-        return commentList, total
-
-    @staticmethod
-    def ParseSendBookComment(result):
-        raw = json.loads(result)
-        return raw.get("msg", "")
+    ParseBookInfo = staticmethod(JmParser.ParseBookInfo)
+    ParseBookList = staticmethod(JmParser.ParseBookList)
+    ParseIndex2 = staticmethod(JmParser.ParseIndex2)
+    ParseLatest2 = staticmethod(JmParser.ParseLatest2)
+    ParsePromoteListReq2 = staticmethod(JmParser.ParsePromoteListReq2)
+    ParseFavoritesReq2 = staticmethod(JmParser.ParseFavoritesReq2)
+    ParseMsgReq2 = staticmethod(JmParser.ParseMsgReq2)
+    ParseLogin2 = staticmethod(JmParser.ParseLogin2)
+    ParseSearch2 = staticmethod(JmParser.ParseSearch2)
+    ParseCategory2 = staticmethod(JmParser.ParseCategory2)
+    ParseSearchCategory2 = staticmethod(JmParser.ParseSearchCategory2)
+    ParseBookInfo2 = staticmethod(JmParser.ParseBookInfo2)
+    ParseBookEpsScramble = staticmethod(JmParser.ParseBookEpsScramble)
+    ParseReadBook2 = staticmethod(JmParser.ParseReadBook2)
+    ParseBookComment = staticmethod(JmParser.ParseBookComment)
+    ParseSendBookComment = staticmethod(JmParser.ParseSendBookComment)
+    ParseMsg = staticmethod(JmParser.ParseMsg)
+    ParseHistoryReq2 = staticmethod(JmParser.ParseHistoryReq2)
+    ParseDelHistoryReq2 = staticmethod(JmParser.ParseDelHistoryReq2)
+    ParseSerializationReq2 = staticmethod(JmParser.ParseSerializationReq2)
+    ParseRandomRecommendReq2 = staticmethod(JmParser.ParseRandomRecommendReq2)
+    ParseHotTagsReq2 = staticmethod(JmParser.ParseHotTagsReq2)
 
     @staticmethod
     def MergeUrlParams(url, data: dict):
@@ -1036,50 +739,6 @@ class ToolUtil(object):
             url += "{}={}".format(key, value)
             url += "&"
         return url.strip("&")
-
-    # 解析登录结果
-    @staticmethod
-    def ParseMsg(data):
-        if isinstance(data, bytes):
-            data = data.decode("utf-8")
-        isSuc = False
-        msg = ""
-        errList = re.findall(r"(?<=toastr\[\'error\'\]\(\").*\"", data)
-        if errList:
-            msg = "\n".join(errList)
-
-        mo = re.search(r"(?<=toastr\[\'success\'\]\(\").*\"", data)
-        if mo:
-            isSuc = True
-            msg = mo.group().strip("\"")
-        return isSuc, msg
-
-    @staticmethod
-    def ParseHistoryReq2(result):
-        raw = json.loads(result)
-        bookList = ToolUtil.ParseBookList(raw.get("list", []))
-        total = int(raw.get("total", 0))
-        return bookList, total
-
-    @staticmethod
-    def ParseSerializationReq2(result):
-        raw = json.loads(result)
-        bookList = ToolUtil.ParseBookList(raw.get("list", []))
-        total = int(raw.get("total", 0))
-        return bookList, total
-
-    @staticmethod
-    def ParseRandomRecommendReq2(result):
-        raw = json.loads(result)
-        bookList = ToolUtil.ParseBookList(raw)
-        return bookList, len(bookList)
-
-    @staticmethod
-    def ParseHotTagsReq2(result):
-        raw = json.loads(result)
-        if isinstance(raw, list):
-            return raw
-        return []
 
     # 解析用户信息
     # @staticmethod
@@ -1260,30 +919,10 @@ class ToolUtil(object):
     #         pictureUrl[int(id)-1] = url
     #     return aid, minAid, pictureUrl, pictureName
 
-    # 获得图片分割数
+    # 获得图片分割数（委托给 JmCryptoTool 统一维护）
     @staticmethod
     def GetSegmentationNum(epsId, scramble_id, pictureName):
-        scramble_id = int(scramble_id)
-        epsId = int(epsId)
-        if epsId < scramble_id:
-            num = 0
-        elif epsId < 268850:
-            num = 10
-        elif epsId > 421926:
-            string = str(epsId) + pictureName
-            string = string.encode()
-            string = hashlib.md5(string).hexdigest()
-            num = ord(string[-1])
-            num %= 8
-            num = num * 2 + 2
-        else:
-            string = str(epsId) + pictureName
-            string = string.encode()
-            string = hashlib.md5(string).hexdigest()
-            num = ord(string[-1])
-            num %= 10
-            num = num * 2 + 2
-        return num
+        return JmCryptoTool.get_segmentation_num(epsId, scramble_id, pictureName)
 
 
     @staticmethod

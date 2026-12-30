@@ -26,8 +26,12 @@ def _IsSubscriberAlive(sub) -> bool:
     return True
 
 
+AUTO_MAX_REFRESH_RATE = 144.0
+REFRESH_RATE_MODES = ("auto", "screen", "60", "120", "144", "180", "240", "480")
+
+
 def GetWidgetRefreshRate(widget=None) -> float:
-    """Return the monitor refresh rate (clamped to [60, 480] Hz) for widget or primary screen."""
+    """Return the physical monitor refresh rate (clamped to [60, 480] Hz) for widget or primary screen."""
     rate = 0.0
     try:
         win = widget.window() if widget is not None and hasattr(widget, "window") else None
@@ -49,6 +53,153 @@ def GetWidgetRefreshRate(widget=None) -> float:
     if rate > 480.0:
         return 480.0
     return rate
+
+
+def GetConfiguredRefreshRateMode() -> str:
+    """Return the configured refresh-rate mode key (default 'auto')."""
+    try:
+        from config.setting import Setting
+
+        mode = Setting.RefreshRateMode.GetIndexV()
+        if isinstance(mode, str) and mode:
+            return mode.strip().lower()
+    except Exception:
+        pass
+    return "auto"
+
+
+def ResolveTargetRefreshRate(screenHz: float, mode=None) -> float:
+    """Resolve effective target refresh rate from physical screenHz and mode.
+
+    - 'screen': native physical refresh rate (clamped to [60, 480] Hz).
+    - 'auto': native rate up to 144 Hz; above 144 Hz picks the smallest integer divisor
+      that lands <= 144.5 Hz (e.g. 165->82.5, 180->90, 240->120, 280->140, 360->120, 480->120)
+      so high-refresh displays run judder-free without excessive CPU load.
+    - numeric cap ('60', '120', '144', '180', '240', '480'): min(screenHz, cap).
+    """
+    try:
+        hz = float(screenHz)
+    except Exception:
+        hz = 60.0
+    if hz < 60.0:
+        hz = 60.0
+    elif hz > 480.0:
+        hz = 480.0
+
+    resolvedMode = GetConfiguredRefreshRateMode() if mode is None else str(mode).strip().lower()
+    if resolvedMode == "screen":
+        return hz
+    if resolvedMode == "auto":
+        if hz <= AUTO_MAX_REFRESH_RATE + 0.5:
+            return hz
+        div = max(2, int(math.ceil(hz / (AUTO_MAX_REFRESH_RATE + 0.5))))
+        return max(60.0, hz / div)
+    try:
+        cap = float(resolvedMode)
+    except ValueError:
+        if hz <= AUTO_MAX_REFRESH_RATE + 0.5:
+            return hz
+        div = max(2, int(math.ceil(hz / (AUTO_MAX_REFRESH_RATE + 0.5))))
+        return max(60.0, hz / div)
+    if cap < 60.0:
+        cap = 60.0
+    elif cap > 480.0:
+        cap = 480.0
+    return min(hz, cap)
+
+
+def GetTargetRefreshRate(widget=None, mode=None) -> float:
+    """Return the effective target refresh rate for widget under the active refresh-rate mode."""
+    return ResolveTargetRefreshRate(GetWidgetRefreshRate(widget), mode=mode)
+
+
+def ComputeWheelMinSpeed(hz: float, dpr: float = 1.0) -> float:
+    """Return logical px/s wheel deceleration floor for the given refresh rate and DPR.
+
+    At 60..144 Hz locks to an integer physical-pixel step per frame (120..144 phys px/s).
+    Above 144 Hz uses an integer sub-divisor of hz landing in (72, 144.5] phys px/s
+    (e.g. 180->90, 240->120, 360->120, 480->120 phys px/s) so wheel deceleration stays
+    smooth instead of braking abruptly at 240..480 phys px/s.
+    """
+    try:
+        rate = float(hz)
+    except Exception:
+        rate = 60.0
+    if rate < 60.0:
+        rate = 60.0
+    try:
+        scale = float(dpr or 1.0)
+    except Exception:
+        scale = 1.0
+    if scale < 1.0:
+        scale = 1.0
+    if rate <= AUTO_MAX_REFRESH_RATE + 0.5:
+        physStepPerFrame = max(1, int(round(120.0 / rate)))
+        physSpeed = physStepPerFrame * rate
+    else:
+        div = max(2, int(math.ceil(rate / (AUTO_MAX_REFRESH_RATE + 0.5))))
+        physSpeed = rate / div
+    return physSpeed / scale
+
+
+def GetAllScreensInfo(mode=None) -> list:
+    """Return metadata and effective refresh rates for all connected displays."""
+    screens = []
+    primary = None
+    try:
+        primary = QApplication.primaryScreen()
+    except Exception:
+        primary = None
+    try:
+        rawScreens = list(QApplication.screens() or [])
+    except Exception:
+        rawScreens = []
+    if not rawScreens and primary is not None:
+        rawScreens = [primary]
+
+    for idx, screen in enumerate(rawScreens):
+        if screen is None:
+            continue
+        try:
+            rawHz = float(screen.refreshRate())
+        except Exception:
+            rawHz = 60.0
+        clampedHz = min(480.0, max(60.0, rawHz if rawHz > 0.0 else 60.0))
+        try:
+            name = str(screen.name() or "").strip()
+        except Exception:
+            name = ""
+        try:
+            model = str(screen.model() or "").strip()
+        except Exception:
+            model = ""
+        try:
+            manufacturer = str(screen.manufacturer() or "").strip()
+        except Exception:
+            manufacturer = ""
+        try:
+            size = screen.size()
+            width, height = int(size.width()), int(size.height())
+        except Exception:
+            width, height = 0, 0
+        try:
+            dpr = float(screen.devicePixelRatio() or 1.0)
+        except Exception:
+            dpr = 1.0
+        screens.append({
+            "index": idx,
+            "name": name or f"Display {idx + 1}",
+            "model": model,
+            "manufacturer": manufacturer,
+            "raw_refresh_rate": rawHz,
+            "refresh_rate": clampedHz,
+            "effective_rate": ResolveTargetRefreshRate(clampedHz, mode=mode),
+            "is_primary": bool(primary is not None and screen is primary),
+            "width": width,
+            "height": height,
+            "dpr": dpr,
+        })
+    return screens
 
 
 class DwmVsyncPacer(QObject):
@@ -295,6 +446,11 @@ class VsyncTicker(QObject):
         self._matchStreak = 0
         self._matchErrSum = 0.0
         self._errWindow = deque(maxlen=16)
+        self._gateNextNs = 0
+        self._lastRawTickNs = 0
+        self._rawTickPeriod = 0.0
+        self._slowDwmStreak = 0
+        self._allowSlowDwmFallback = False
 
         self._timer = QTimer(self)
         self._timer.setTimerType(Qt.TimerType.PreciseTimer)
@@ -314,6 +470,9 @@ class VsyncTicker(QObject):
     def _GetWidget(self):
         return self._widgetRef() if self._widgetRef is not None else None
 
+    def _GetScreenRefreshRate(self) -> float:
+        return GetWidgetRefreshRate(self._GetWidget())
+
     def _GetRefreshRate(self) -> float:
         w = self._GetWidget()
         if w is not None and hasattr(w, "_GetRefreshRate"):
@@ -321,7 +480,7 @@ class VsyncTicker(QObject):
                 return float(w._GetRefreshRate())
             except RuntimeError:
                 pass
-        return GetWidgetRefreshRate(w)
+        return GetTargetRefreshRate(w)
 
     def _UpdateTimerInterval(self) -> int:
         hz = self._GetRefreshRate()
@@ -343,6 +502,10 @@ class VsyncTicker(QObject):
         self._matchStreak = 0
         self._matchErrSum = 0.0
         self._errWindow.clear()
+        self._gateNextNs = 0
+        self._lastRawTickNs = 0
+        self._rawTickPeriod = 0.0
+        self._slowDwmStreak = 0
 
     def _BleedResidual(self, maxBleed: float) -> float:
         if abs(self._snapResidual) <= maxBleed:
@@ -395,12 +558,17 @@ class VsyncTicker(QObject):
         pacer = DwmVsyncPacer.Instance()
         if pacer.Subscribe(self):
             self._usingVsync = True
+            try:
+                self._allowSlowDwmFallback = len(QApplication.screens() or []) > 1
+            except Exception:
+                self._allowSlowDwmFallback = False
             # 首帧置 0，让第一次 VBlank 使用标准单帧周期 1/Hz，避免滚轮触发与 VBlank 相位随机导致的极小首步；
             # 同时记录 _startNs，跳过早于本次 start() 积压在队列里的旧时间戳。
             self._lastNs = 0
             self._startNs = time.perf_counter_ns()
         else:
             self._usingVsync = False
+            self._allowSlowDwmFallback = False
             self._clock.start()
             self._lastNs = 0
             self._startNs = 0
@@ -411,6 +579,7 @@ class VsyncTicker(QObject):
         self._active = False
         self._lastNs = 0
         self._startNs = 0
+        self._allowSlowDwmFallback = False
         self._ResetSnapState()
         if self._usingVsync:
             DwmVsyncPacer.Instance().Unsubscribe(self)
@@ -419,7 +588,10 @@ class VsyncTicker(QObject):
             self._timer.stop()
 
     def _FallbackToTimer(self) -> None:
+        if self._usingVsync:
+            DwmVsyncPacer.Instance().Unsubscribe(self)
         self._usingVsync = False
+        self._allowSlowDwmFallback = False
         self._startNs = 0
         self._ResetSnapState()
         if self._active:
@@ -432,26 +604,97 @@ class VsyncTicker(QObject):
     def _OnVsyncTick(self, nowNs: int) -> None:
         if not self._active or not self._usingVsync:
             return
-        period = 1.0 / self._GetRefreshRate()
+        targetHz = self._GetRefreshRate()
+        period = 1.0 / targetHz
+        screenHz = self._GetScreenRefreshRate()
+
+        prevRawNs = self._lastRawTickNs
+        if prevRawNs > 0 and nowNs > prevRawNs:
+            stepS = (nowNs - prevRawNs) / 1_000_000_000.0
+            if 0.001 <= stepS <= self._dtMax:
+                if self._rawTickPeriod <= 0.0:
+                    self._rawTickPeriod = stepS
+                else:
+                    self._rawTickPeriod = 0.7 * self._rawTickPeriod + 0.3 * stepS
+        self._lastRawTickNs = nowNs
+
         if self._lastNs == 0:
             if self._startNs > 0 and nowNs < self._startNs:
                 return
             dt = min(self._dtMax, period)
             self._lastNs = nowNs
             self._ResetSnapState()
+            self._lastRawTickNs = nowNs
             self._lastPeriod = period
+            self._gateNextNs = nowNs + int(round(period * 1_000_000_000.0))
             self._InvokeCallback(dt)
             return
 
         rawDelta = (nowNs - self._lastNs) / 1_000_000_000.0
         if rawDelta <= 0.0:
             return
+
+        # VSync 整数分频与最小帧间隔门控：
+        # 1) 目标上限低于当前屏幕刷新率（如 240/480Hz 屏在自动模式下分频到 120Hz，或手动 60/120/144/180Hz）
+        # 2) 多屏混刷下 DWM 以高刷主屏唤醒，而窗口位于低刷副屏（实测 DWM 节拍显著快于目标周期）
+        explicitCap = screenHz > targetHz + 0.5
+        fasterDwm = (
+            (self._rawTickPeriod > 0.0 and self._rawTickPeriod < 0.70 * period)
+            or (self._rawTickPeriod <= 0.0 and rawDelta < 0.70 * period)
+        )
+        if explicitCap or fasterDwm:
+            periodNs = int(round(period * 1_000_000_000.0))
+            nominalSourcePeriod = 1.0 / max(screenHz, targetHz)
+            if explicitCap and (self._rawTickPeriod <= 0.0 or self._rawTickPeriod >= 0.85 * nominalSourcePeriod):
+                sourcePeriod = nominalSourcePeriod
+            else:
+                sourcePeriod = self._rawTickPeriod if self._rawTickPeriod > 0.0 else rawDelta
+            ratio = period / sourcePeriod if sourcePeriod > 1e-6 else 1.0
+            nearestDiv = int(round(ratio))
+            isIntegerDiv = nearestDiv >= 2 and abs(ratio - nearestDiv) <= 0.03 * nearestDiv
+            if isIntegerDiv:
+                tolNs = int(round(min(0.45 * sourcePeriod, 0.22 * period) * 1_000_000_000.0))
+            else:
+                tolNs = int(round(min(0.10 * sourcePeriod, 0.05 * period) * 1_000_000_000.0))
+
+            if self._gateNextNs <= 0 or (
+                self._lastPeriod > 0.0 and abs(period - self._lastPeriod) > 0.01 * self._lastPeriod
+            ):
+                self._gateNextNs = self._lastNs + periodNs
+
+            if nowNs + tolNs < self._gateNextNs:
+                return
+
+            reanchorNs = max(periodNs, int(round(1.5 * sourcePeriod * 1_000_000_000.0)))
+            if abs(nowNs - self._gateNextNs) > reanchorNs:
+                self._gateNextNs = nowNs + periodNs
+            else:
+                self._gateNextNs += periodNs
+        else:
+            self._gateNextNs = 0
+
         rawDt = max(0.001, rawDelta)
         self._lastNs = nowNs
 
+        # 多屏混刷兜底：主屏 60Hz 锁住 DwmFlush 但窗口在高刷副屏（如 144/240Hz）时，
+        # 连续 6 帧无合并积压且 DWM 节拍显著慢于目标帧周期，则切到高精度定时器以跑出副屏高刷。
+        if self._allowSlowDwmFallback and targetHz > 65.0:
+            coalesced = getattr(DwmVsyncPacer.Instance(), "_lastCoalescedTicks", 0)
+            if coalesced == 0 and rawDt >= 1.35 * period:
+                self._slowDwmStreak += 1
+                if self._slowDwmStreak >= 6:
+                    self._InvokeCallback(min(self._dtMax, rawDt))
+                    if self._active and self._usingVsync:
+                        self._FallbackToTimer()
+                    return
+            else:
+                self._slowDwmStreak = 0
+
         if rawDt >= self._dtMax:
             self._ResetSnapState()
+            self._lastRawTickNs = nowNs
             self._lastPeriod = period
+            self._gateNextNs = nowNs + int(round(period * 1_000_000_000.0))
             self._InvokeCallback(self._dtMax)
             return
 

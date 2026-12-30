@@ -2,7 +2,7 @@ import math
 
 from PySide6.QtCore import QElapsedTimer, QObject, QPointF, QTimer
 
-from component.scroll.vsync_pacer import VsyncTicker
+from component.scroll.vsync_pacer import ComputeWheelMinSpeed, VsyncTicker
 from view.read.read_enum import ReadMode
 
 
@@ -172,11 +172,10 @@ class ReadNewScroller(QObject):
             return
 
         step = diff * (1.0 - math.exp(-self.WHEEL_SMOOTHING_RATE * dt))
-        # 按屏幕刷新率与 DPR 锁定收尾最低速度：120Hz+ 下每帧精确 1 物理像素，60Hz 下每帧 2 物理像素，
-        # 消除高刷下 <1px/帧 产生的 0px 空帧停顿，以及 125%/150%/175% 小数 DPI 下的 2px/1px 拍频颤抖。
+        # 按目标刷新率与 DPR 锁定收尾最低速度：60~144Hz 保持整物理像素步长（120~144 物理 px/s），
+        # >144Hz 自动整数分频控制在 ~120 物理 px/s，避免 240/480Hz 收尾急停与小数 DPI 拍频颤抖。
         hz = self._wheel_ticker._GetRefreshRate()
-        phys_step_per_frame = max(1, int(round(120.0 / hz)))
-        min_speed = (phys_step_per_frame * hz) / dpr
+        min_speed = ComputeWheelMinSpeed(hz, dpr)
         min_step = min_speed * dt
         if abs(step) < min_step:
             step = math.copysign(min(abs(diff), min_step), diff)

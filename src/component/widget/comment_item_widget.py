@@ -6,10 +6,12 @@ from PySide6.QtGui import QPixmap, QIcon
 
 from component.widget.sub_comment_panel import MeasureLabelHeight, SubCommentPanel
 from config import config
+from config.setting import Setting
 from interface.ui_comment_item import Ui_CommentItem
 from qt_owner import QtOwner
 from tools.log import Log
 from tools.str import Str
+from tools.svg_icon import RenderSvgIcon
 
 
 class CommentItemWidget(QtWidgets.QWidget, Ui_CommentItem):
@@ -22,6 +24,7 @@ class CommentItemWidget(QtWidgets.QWidget, Ui_CommentItem):
         self.setupUi(self)
         self.linkId = ""
         self.id = ""
+        self.uid = ""
         self.url = ""
         self.path = ""
         self.index = 0
@@ -29,6 +32,7 @@ class CommentItemWidget(QtWidgets.QWidget, Ui_CommentItem):
         self.commentsCount = 0
         self.isSubCommentExpanded = False
         self.toggleSubCommentCallback = None
+        self.delCallBack = None
         self.subCommentPanel = None
 
         self.picIcon.setCursor(Qt.PointingHandCursor)
@@ -177,8 +181,65 @@ class CommentItemWidget(QtWidgets.QWidget, Ui_CommentItem):
             return
         QtOwner().OpenSubComment(self.id, self, self.commentList)
 
+    def _ApplyDeleteButtonStyle(self):
+        if not hasattr(self, "killButton"):
+            return
+        isDark = Setting.ThemeIndex.autoValue == 1
+        if isDark:
+            fg = "#FCA5A5"
+            iconColor = "#F87171"
+            bg = "rgba(239, 68, 68, 0.16)"
+            hoverBg = "rgba(239, 68, 68, 0.28)"
+            pressedBg = "rgba(239, 68, 68, 0.38)"
+            border = "rgba(248, 113, 113, 0.55)"
+        else:
+            fg = "#DC2626"
+            iconColor = "#DC2626"
+            bg = "rgba(239, 68, 68, 0.10)"
+            hoverBg = "rgba(239, 68, 68, 0.18)"
+            pressedBg = "rgba(239, 68, 68, 0.28)"
+            border = "rgba(220, 38, 38, 0.45)"
+        self.killButton.setIcon(RenderSvgIcon("trash", iconColor, 15))
+        self.killButton.setIconSize(QSize(15, 15))
+        self.killButton.setMinimumHeight(26)
+        self.killButton.setStyleSheet(
+            f"QToolButton#killButton {{"
+            f" color: {fg};"
+            f" background-color: {bg};"
+            f" border: 1px solid {border};"
+            f" border-radius: 6px;"
+            f" height: auto;"
+            f" min-height: 22px;"
+            f" padding: 2px 10px;"
+            f" margin: 0px;"
+            f" font-size: 12px;"
+            f" font-weight: 600;"
+            f"}}"
+            f"QToolButton#killButton:hover {{"
+            f" background-color: {hoverBg};"
+            f" border: 1px solid {fg};"
+            f"}}"
+            f"QToolButton#killButton:pressed {{"
+            f" background-color: {pressedBg};"
+            f"}}"
+        )
+
+    def SetDeleteCallback(self, delCallBack=None):
+        self.delCallBack = delCallBack
+        if hasattr(self, "killButton"):
+            if delCallBack is not None:
+                self.killButton.setText(Str.GetStr(Str.Delete))
+                self.killButton.setToolTip(Str.GetStr(Str.Delete))
+                self._ApplyDeleteButtonStyle()
+                self.killButton.setVisible(True)
+            else:
+                self.killButton.setVisible(False)
+
     def KillComment(self):
         try:
+            if self.delCallBack:
+                self.delCallBack(self)
+                return
             if self.parent().parent().KillBack:
                 self.parent().parent().KillBack(self.id)
         except Exception as es:

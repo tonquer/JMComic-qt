@@ -28,15 +28,6 @@ class GlobalConfig:
     WebDnsList = GlobalItem([])
     JmFbUrl = GlobalItem("https://jmcomicog.net")
 
-    Url = GlobalItem("https://comic18j-susu.com")
-    UrlList = GlobalItem(["https://comic18j-susu.com",
-                          "https://18comic.vip",
-                          "https://jmcomic.me",
-                          "https://18comic.tw",
-                          "https://jmcomic-zzz.org",
-                          "https://comic18j-nico.work",
-                          "https://comic18j-neo.com"])
-
     # mobile url
 
     # Url2 = GlobalItem("https://www.jmapinode.biz")
@@ -74,7 +65,7 @@ class GlobalConfig:
     CdnImgUrl = GlobalItem("https://cdn-msp.jmapiproxy3.cc")
     ProxyApiUrl = GlobalItem("https://www.cdngwc.net")
     ProxyImgUrl = GlobalItem("https://cdn-msp.jmapiproxy3.cc")
-    HeaderVer = GlobalItem("2.1.14")
+    HeaderVer = GlobalItem("2.1.17")
     JMServerUrl = GlobalItem("https://rup4a04-c02.tos-cn-hongkong.bytepluses.com/newsvr-2025.txt")
 
     # 非CF域名
