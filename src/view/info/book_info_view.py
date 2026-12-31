@@ -340,9 +340,9 @@ class BookInfoView(QtWidgets.QWidget, Ui_BookInfo, QtTaskBase):
 
         hasCache = False
         if bookId:
-            path = os.path.join(Setting.GetCachePath(), "book_new/{}".format(bookId))
-            waifuPath = os.path.join(Setting.GetCachePath(), "waifu2x/book/{}".format(bookId))
-            hasCache = os.path.isdir(path) or os.path.isdir(waifuPath)
+            cachePaths = self._GetBookCachePaths(bookId)
+            hasDiskCache = bool(Setting.SavePath.value) and any(os.path.isdir(p) for p in cachePaths)
+            hasCache = hasDiskCache or TaskCache().HasMemData(bookId)
         if hasCache:
             self.clearButton.setIcon(RenderSvgIcon("trash", dangerColor, 20))
         else:
@@ -695,7 +695,7 @@ class BookInfoView(QtWidgets.QWidget, Ui_BookInfo, QtTaskBase):
             if Setting.CoverIsOpenWaifu.value:
                 w, h, mat, _ = ToolUtil.GetPictureSize(self.pictureData)
                 if max(w, h) <= Setting.CoverMaxNum.value:
-                    model = ToolUtil.GetModelByIndex(Setting.CoverLookModelName.value, Setting.CoverLookScale.value, mat)
+                    model = ToolUtil.GetCoverScaleModel(Setting.CoverLookScale.value, mat)
                     self.AddConvertTask(self.path, self.pictureData, model, self.Waifu2xPictureBack)
         else:
             self._rawCoverPixmap = None
@@ -848,20 +848,28 @@ class BookInfoView(QtWidgets.QWidget, Ui_BookInfo, QtTaskBase):
         QtOwner().ShowLoading()
         self.AddHttpTask(req.AddAndDelFavoritesReq2(self.bookId), self.AddFavoriteBack)
 
+    @staticmethod
+    def _GetBookCachePaths(bookId):
+        cacheRoot = Setting.GetCachePath()
+        bid = str(bookId)
+        imgPath = os.path.join(cacheRoot, "book_new", bid)
+        waifuPath = os.path.join(cacheRoot, "waifu2x", "book_new", bid)
+        legacyImgPath = os.path.join(cacheRoot, "book", bid)
+        legacyWaifuPath = os.path.join(cacheRoot, "waifu2x", "book", bid)
+        return imgPath, waifuPath, legacyImgPath, legacyWaifuPath
+
     def ClearCache(self):
         if not self.bookId:
             return
-        path = os.path.join(Setting.GetCachePath(), "book_new/{}".format(self.bookId))
-        waifuPath = os.path.join(Setting.GetCachePath(), "waifu2x/book/{}".format(self.bookId))
+        imgPath, waifuPath, legacyImgPath, legacyWaifuPath = self._GetBookCachePaths(self.bookId)
         from component.dialog.bika_message_dialog import BikaMessageDialog
-        if BikaMessageDialog.Confirm(self, Str.GetStr(Str.ClearCache), Str.GetStr(Str.ConfirmClearBookCache).format(path, waifuPath)):
-            if not Setting.SavePath.value:
-                return
-            if os.path.isdir(path):
-                shutil.rmtree(path, True)
-            if os.path.isdir(waifuPath):
-                shutil.rmtree(waifuPath, True)
-            TaskCache().RemoveCacheDiskByPrefixes([path, waifuPath])
+        if BikaMessageDialog.Confirm(self, Str.GetStr(Str.ClearCache), Str.GetStr(Str.ConfirmClearBookCache).format(imgPath, waifuPath)):
+            if Setting.SavePath.value:
+                allPaths = [imgPath, waifuPath, legacyImgPath, legacyWaifuPath]
+                for cacheDir in allPaths:
+                    if os.path.isdir(cacheDir):
+                        shutil.rmtree(cacheDir, True)
+                TaskCache().RemoveCacheDiskByPrefixes(allPaths)
             TaskCache().ClearMemData(self.bookId)
         self.UpdateFavoriteIcon()
 

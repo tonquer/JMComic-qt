@@ -88,6 +88,19 @@ class ReadNewView(QtWidgets.QWidget):
         self.lastPath = ""
         self._prefetchChapter = None
         self._prefetchCount = 0
+
+    def mousePressEvent(self, event):
+        if event.button() in (Qt.BackButton, Qt.ForwardButton):
+            self.scrollArea.handle_side_button(event.button() == Qt.ForwardButton)
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() in (Qt.BackButton, Qt.ForwardButton):
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
         self._prefetchNextIndex = 0
         self._prefetchActive = 0
         self._prefetchReady = False

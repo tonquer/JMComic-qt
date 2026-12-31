@@ -65,6 +65,9 @@ class QtCustomSlider(QtWidgets.QSlider):
         return self._qtTool()
 
     def mousePressEvent(self, event):
+        if event.button() in (Qt.BackButton, Qt.ForwardButton):
+            event.ignore()
+            return
         if not self.label.isVisible():
             self._updateBadgeStyle()
             self.label.setVisible(True)
@@ -81,6 +84,9 @@ class QtCustomSlider(QtWidgets.QSlider):
         super(self.__class__, self).mousePressEvent(event)
 
     def mouseReleaseEvent(self, event):
+        if event.button() in (Qt.BackButton, Qt.ForwardButton):
+            event.ignore()
+            return
         if self.label.isVisible():
             self.label.setVisible(False)
             self.qtTool.SkipPicture(self.value() - 1)

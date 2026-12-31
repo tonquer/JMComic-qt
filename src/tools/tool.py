@@ -193,7 +193,7 @@ class ToolUtil(object):
     def GetLookScaleModel(category, w, h, mat="jpg", tags=None, manualOverride=None):
         if not config.CanWaifu2x:
             return {}
-        from tools.sr_rules import DEFAULT_FALLBACK_MODEL, SrRuleEngine
+        from tools.sr_rules import DEFAULT_FALLBACK_MODEL, DEFAULT_LOOK_JPG_QUALITY, SrRuleEngine
         if isinstance(manualOverride, dict) and manualOverride.get("model_name"):
             data = ToolUtil.GetModelByIndex(
                 manualOverride.get("model_name", DEFAULT_FALLBACK_MODEL),
@@ -206,6 +206,11 @@ class ToolUtil(object):
                 data["scale"] = 1
             elif min(w, h) > 2000:
                 data["scale"] = 1.5
+            look_fmt = SrRuleEngine.LoadConfig("look").output_format
+            if look_fmt:
+                data["format"] = look_fmt
+                if look_fmt == "jpg":
+                    data["quality"] = DEFAULT_LOOK_JPG_QUALITY
             data["rule_name"] = "手动覆盖"
             data["rule_reason"] = "当前阅读临时手动覆盖"
             return data
@@ -222,6 +227,10 @@ class ToolUtil(object):
         data = ToolUtil.GetModelByIndex(match.model_name, match.scale, mat)
         if not data:
             return {}
+        if match.output_format:
+            data["format"] = match.output_format
+            if match.output_format == "jpg":
+                data["quality"] = DEFAULT_LOOK_JPG_QUALITY
         data["rule_name"] = match.rule_name
         data["rule_reason"] = match.reason
         data["is_rule"] = True
@@ -480,6 +489,22 @@ class ToolUtil(object):
     #     else:
     #         model = "anime_style_art_rgb"
     #     return model, noise, scale
+
+    @staticmethod
+    def GetCoverScaleModel(scale=None, mat="jpg", modelName=None):
+        if not config.CanWaifu2x:
+            return {}
+        from tools.sr_rules import DEFAULT_FALLBACK_MODEL, SrRuleEngine
+        use_model = modelName if modelName is not None else Setting.CoverLookModelName.value
+        use_scale = Setting.CoverLookScale.value if scale is None else scale
+        chosen, _ = SrRuleEngine._PickAvailableModel(
+            use_model,
+            "",
+            DEFAULT_FALLBACK_MODEL,
+            DEFAULT_FALLBACK_MODEL,
+            check_availability=True,
+        )
+        return ToolUtil.GetModelByIndex(chosen or use_model, use_scale, mat)
 
     @staticmethod
     def GetModelByIndex(modelName, scale, mat="jpg"):

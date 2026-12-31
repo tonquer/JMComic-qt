@@ -93,7 +93,7 @@ class SrModelMeta:
 
     @property
     def supports_cpu(self) -> bool:
-        return self.engine.lower() != "realesrgan"
+        return True
 
     @property
     def speed_rank(self) -> int:
@@ -1223,10 +1223,7 @@ class SrModelManager:
             return 0, "未找到超分模型：{}".format(model_name)
 
         meta = SrModelManager.GetModelMeta(model_name)
-        cpu_mode = (config.Encode == -1) if is_cpu_mode is None else bool(is_cpu_mode)
         if meta is not None:
-            if cpu_mode and not meta.supports_cpu:
-                return 0, "当前为 CPU 模式，模型 {} 仅支持 Vulkan GPU".format(meta.display_name)
             if not SrModelManager.IsModelFilesAvailable(meta):
                 effective = SrModelManager.GetEffectiveModelPath()
                 if effective:

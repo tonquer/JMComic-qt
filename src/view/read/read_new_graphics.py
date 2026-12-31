@@ -4076,7 +4076,52 @@ class ReadNewGraphics(QGraphicsView):
 
     # ---- 鼠标：连续模式=拖拽平移+惯性；页模式=拖出邻页翻页 ----
 
+    def handle_side_button(self, forward: bool):
+        """鼠标侧键翻页（ForwardButton=下一页/前进，BackButton=上一页/后退）。
+
+        - 连续滚动模式：沿阅读方向滚动一页的高度或宽度（不超过一屏视口，未就绪时回退为视口高/宽）
+        - 等宽模式：沿阅读方向滚动一页高度，到页顶/页底时自动翻页
+        - 页模式（单页/双页）：直接翻上/下一页
+        """
+        self._scroller.stop_auto()
+        self._stop_page_auto()
+        self._release_initial_hold()
+        frame = self.frame
+        if frame is not None:
+            help_label = getattr(frame, "helpLabel", None)
+            if help_label is not None and not help_label.isHidden():
+                frame.HideHelp()
+            qt_tool = getattr(frame, "qtTool", None)
+            if qt_tool is not None and qt_tool.IsStartScrollAndTurn():
+                qt_tool.CloseScrollAndTurn()
+
+        at_start, at_end = self._at_content_start(), self._at_content_end()
+        if ReadMode.isScroll(self._mode):
+            step = self._get_item_scroll_len()
+            if step <= 1.0:
+                step = self._viewport_len()
+            step = max(60.0, float(step))
+            self._scroller.scroll_by(step if forward else -step)
+            self._note_edge_scroll(forward, at_start, at_end)
+            return
+
+        if self._mode == ReadMode.Samewight:
+            step = self._get_item_scroll_len()
+            if step <= 1.0:
+                step = self._page_axis_len()
+            step = max(60.0, float(step))
+            self._sw_scroll_by(step if forward else -step)
+            self._note_edge_scroll(forward, at_start, at_end)
+            return
+
+        self._flip_page(1 if forward else -1)
+        self._note_edge_scroll(forward, at_start, at_end)
+
     def mousePressEvent(self, ev):
+        if ev.button() in (Qt.BackButton, Qt.ForwardButton):
+            self.handle_side_button(ev.button() == Qt.ForwardButton)
+            ev.accept()
+            return
         self._release_initial_hold()    # 用户接管：不再把位置校准回首屏目标
         if self.qtTool.IsStartScrollAndTurn():
             self._start_press_pos = None
@@ -4149,6 +4194,9 @@ class ReadNewGraphics(QGraphicsView):
         super().mouseMoveEvent(ev)
 
     def mouseReleaseEvent(self, ev):
+        if ev.button() in (Qt.BackButton, Qt.ForwardButton):
+            ev.accept()
+            return
         if self._sw_drag_pos is not None and ev.button() == Qt.LeftButton:
             self._sw_drag_pos = None
             flipped_in_drag = self._sw_gesture_flipped

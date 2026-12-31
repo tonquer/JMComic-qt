@@ -190,7 +190,7 @@ class Setting:
     # 封面超分
     CoverIsOpenWaifu = SettingValue("Waifu2xSetting", 0, False)
     CoverMaxNum = SettingValue("Waifu2xSetting", 400, False)
-    CoverLookModelName = SettingValue("Waifu2xSetting", "MODEL_WAIFU2X_ANIME_UP2X_DENOISE3X", False)
+    CoverLookModelName = SettingValue("Waifu2xSetting", "MODEL_ILLUSTRATIONJANAI_V3DENOISE_SPAN_S_UP2X", False)
     # CoverLookModel = SettingValue("Waifu2xSetting", 0, False)
     # CoverLookNoise = SettingValue("Waifu2xSetting", 3, False)
     CoverLookScale = SettingValue("Waifu2xSetting", 2.0, False)
@@ -230,7 +230,7 @@ class Setting:
     BatchSrState = SettingValue("BatchSrTool", "", False)
     BatchSrFmt = SettingValue("BatchSrTool", "", False)
 
-    BatchSrModelName = SettingValue("BatchSrTool", "MODEL_WAIFU2X_CUNET_UP2X_DENOISE3X", False)
+    BatchSrModelName = SettingValue("BatchSrTool", "MODEL_REALCUGAN_PRO_UP2X_DENOISE3X", False)
     BatchSrScale = SettingValue("BatchSrTool", 2.0, False)
 
     # Other

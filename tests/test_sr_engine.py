@@ -27,6 +27,7 @@ from tools.sr_rules import (
     DEFAULT_DOWN_COSPLAY_MODEL,
     DEFAULT_DOWN_FALLBACK_MODEL,
     DEFAULT_FALLBACK_MODEL,
+    LEGACY_EMERGENCY_FALLBACK_MODEL,
     SrRuleConfig,
     SrRuleEngine,
     SrScaleTier,
@@ -101,18 +102,20 @@ class SrModelsTests(SettingsGuardMixin, unittest.TestCase):
             self.assertTrue(ok and eff == os.path.normpath(tmp))
             native.setModelPath.assert_called_once_with(eff)
 
-            # Empty dir -> unavailable; GPU-only fails in CPU mode; CPU model fails missing weights
+            # All built-in models support CPU mode; missing weights fail with weight error
+            self.assertTrue(all(m.supports_cpu for m in BUILTIN_MODELS))
             self.assertFalse(SrModelManager.IsModelFilesAvailable("MODEL_WAIFU2X_CUNET_UP2X", base_dir=tmp))
-            self.assertIn("GPU", SrModelManager.ValidateModelForRun("MODEL_JANAI_AUTO_ESRGAN_UP2X")[1])
+            self.assertIn("权重文件", SrModelManager.ValidateModelForRun("MODEL_JANAI_AUTO_ESRGAN_UP2X")[1])
             self.assertIn("权重文件", SrModelManager.ValidateModelForRun("MODEL_WAIFU2X_CUNET_UP2X")[1])
 
             _write_dummy_weights(tmp, "MODEL_WAIFU2X_CUNET_UP2X")
             self.assertEqual(SrModelManager.ValidateModelForRun("MODEL_WAIFU2X_CUNET_UP2X"), (9, ""))
 
-            # Auto-router dependencies
+            # Auto-router dependencies (also valid in CPU mode once weights exist)
             for dep in AUTO_ROUTER_DEPS["MODEL_JANAI_AUTO_ESRGAN_UP2X"]:
                 _write_dummy_weights(tmp, dep)
             self.assertTrue(SrModelManager.IsModelFilesAvailable("MODEL_JANAI_AUTO_ESRGAN_UP2X", base_dir=tmp))
+            self.assertEqual(SrModelManager.ValidateModelForRun("MODEL_JANAI_AUTO_ESRGAN_UP2X"), (177, ""))
             self.assertFalse(SrModelManager.IsModelFilesAvailable("MODEL_JANAI_AUTO_ESRGAN_UP4X", base_dir=tmp))
 
     def test_default_model_path_by_platform(self):
@@ -234,15 +237,26 @@ class SrRulesTests(SettingsGuardMixin, unittest.TestCase):
         m1 = SrRuleEngine.Evaluate(720, 1080, categories=["全彩"], check_availability=False)
         self.assertEqual((m1.should_sr, m1.scale, m1.model_name), (True, 4.0, DEFAULT_COLOR_MODEL))
 
+        m1_ai = SrRuleEngine.Evaluate(720, 1080, tags=["AI繪圖"], check_availability=False)
+        self.assertEqual((m1_ai.should_sr, m1_ai.scale, m1_ai.model_name, m1_ai.rule_name), (True, 4.0, DEFAULT_COLOR_MODEL, "全彩"))
+
         m2 = SrRuleEngine.Evaluate(1200, 1800, categories=["全彩", "Cosplay"], check_availability=False)
         self.assertEqual((m2.scale, m2.model_name), (2.0, DEFAULT_COSPLAY_MODEL))
 
         m3 = SrRuleEngine.Evaluate(4000, 5600, categories=["全彩"], check_availability=False)
         self.assertFalse(m3.should_sr)
 
-        # Look default max_input_dim=4000 (<=4000 converts, >4000 skips); download default is unlimited (0)
+        # Look default max_input_dim=4000 & output_format='jpg'; download default is unlimited (0) & ''
         self.assertEqual(SrRuleEngine.DefaultConfig("look").max_input_dim, 4000)
+        self.assertEqual(SrRuleEngine.DefaultConfig("look").output_format, "jpg")
         self.assertEqual(SrRuleEngine.DefaultConfig("download").max_input_dim, 0)
+        self.assertEqual(SrRuleEngine.DefaultConfig("download").output_format, "")
+        self.assertEqual(m1.output_format, "jpg")
+        self.assertEqual(SrRuleEngine.Evaluate(1200, 1800, categories=["全彩"], scene="download", check_availability=False).output_format, "")
+        # Legacy JSON without output_format defaults to 'jpg' for look; explicit '' is preserved
+        self.assertEqual(SrRuleEngine.Deserialize('{"dim_mode":"min"}', scene="look").output_format, "jpg")
+        self.assertEqual(SrRuleEngine.Deserialize('{"dim_mode":"min","output_format":""}', scene="look").output_format, "")
+        self.assertEqual(SrRuleEngine.Deserialize('{"dim_mode":"min","output_format":"png"}', scene="look").output_format, "png")
         self.assertTrue(SrRuleEngine.Evaluate(2000, 4000, categories=["全彩"], check_availability=False).should_sr)
         self.assertFalse(SrRuleEngine.Evaluate(2000, 4001, categories=["全彩"], check_availability=False).should_sr)
         self.assertTrue(SrRuleEngine.Evaluate(2000, 4001, categories=["全彩"], scene="download", check_availability=False).should_sr)
@@ -250,6 +264,7 @@ class SrRulesTests(SettingsGuardMixin, unittest.TestCase):
         # Download independent rules
         self.assertEqual(SrRuleEngine.Evaluate(1200, 1800, categories=["Cosplay"], scene="download", check_availability=False).model_name, DEFAULT_DOWN_COSPLAY_MODEL)
         self.assertEqual(SrRuleEngine.Evaluate(1200, 1800, categories=["全彩"], scene="download", check_availability=False).model_name, DEFAULT_DOWN_COLOR_MODEL_2X)
+        self.assertEqual(SrRuleEngine.Evaluate(1200, 1800, tags=["AI绘图"], scene="download", check_availability=False).model_name, DEFAULT_DOWN_COLOR_MODEL_2X)
         self.assertEqual(SrRuleEngine.Evaluate(720, 1080, categories=["全彩"], scene="download", check_availability=False).model_name, DEFAULT_DOWN_COLOR_MODEL_4X)
         self.assertEqual(SrRuleEngine.Evaluate(1200, 1800, categories=["黑白"], scene="download", check_availability=False).model_name, DEFAULT_DOWN_FALLBACK_MODEL)
 
@@ -275,6 +290,16 @@ class SrRulesTests(SettingsGuardMixin, unittest.TestCase):
         with patch("tools.sr_models.SrModelManager.ValidateModelForRun", side_effect=lambda n, tta=False: (9, "") if n == DEFAULT_FALLBACK_MODEL else (0, "missing")):
             fb = SrRuleEngine.Evaluate(600, 800, categories=["全彩"], config_obj=cfg, check_availability=True)
             self.assertTrue(fb.should_sr and fb.fallback_used and fb.model_name == DEFAULT_FALLBACK_MODEL)
+
+        with patch("tools.sr_models.SrModelManager.ValidateModelForRun", side_effect=lambda n, tta=False: (27, "") if n == LEGACY_EMERGENCY_FALLBACK_MODEL else (0, "missing")):
+            fb2 = SrRuleEngine.Evaluate(600, 800, categories=["全彩"], config_obj=cfg, check_availability=True)
+            self.assertTrue(fb2.should_sr and fb2.fallback_used and fb2.model_name == LEGACY_EMERGENCY_FALLBACK_MODEL)
+
+        # Upgraded modern default models (no JaNai Auto)
+        self.assertEqual(DEFAULT_FALLBACK_MODEL, "MODEL_REALCUGAN_PRO_UP2X_CONSERVATIVE")
+        self.assertEqual(DEFAULT_DOWN_FALLBACK_MODEL, "MODEL_REALCUGAN_PRO_UP2X_DENOISE3X")
+        self.assertEqual(Setting.CoverLookModelName.defaultV, "MODEL_ILLUSTRATIONJANAI_V3DENOISE_SPAN_S_UP2X")
+        self.assertEqual(Setting.BatchSrModelName.defaultV, "MODEL_REALCUGAN_PRO_UP2X_DENOISE3X")
 
     def test_qsettings_ini_roundtrip_toolutil_routing_and_db_migration(self):
         cfg = SrRuleEngine.DefaultConfig()
@@ -312,12 +337,21 @@ class SrRulesTests(SettingsGuardMixin, unittest.TestCase):
         with patch.object(config, "CanWaifu2x", True), \
              patch("tools.sr_models.SrModelManager.ValidateModelForRun", return_value=(129, "")), \
              patch("tools.sr_models.SrModelManager.ResolveModelIndex", return_value=129):
-            self.assertEqual(ToolUtil.GetLookScaleModel(["全彩"], 800, 1200, "jpg").get("scale"), 4.0)
+            look_m = ToolUtil.GetLookScaleModel(["全彩"], 800, 1200, "webp")
+            self.assertEqual((look_m.get("scale"), look_m.get("format"), look_m.get("quality")), (4.0, "jpg", 92))
             self.assertEqual(ToolUtil.GetLookScaleModel(["全彩"], 2000, 4001, "jpg"), {})
             self.assertEqual(ToolUtil.GetLookScaleModel(["全彩"], 4200, 5000, "jpg"), {})
             self.assertTrue(ToolUtil.GetDownloadScaleModel(4200, 5000, "jpg", categories=["全彩"]).get("skip_sr"))
-            ov = ToolUtil.GetLookScaleModel(["全彩"], 800, 1200, "jpg", manualOverride={"model_name": DEFAULT_FALLBACK_MODEL, "scale": 2.5})
-            self.assertEqual((ov.get("model_name"), ov.get("scale")), (DEFAULT_FALLBACK_MODEL, 2.5))
+            ov = ToolUtil.GetLookScaleModel(["全彩"], 800, 1200, "webp", manualOverride={"model_name": DEFAULT_FALLBACK_MODEL, "scale": 2.5})
+            self.assertEqual((ov.get("model_name"), ov.get("scale"), ov.get("format"), ov.get("quality")), (DEFAULT_FALLBACK_MODEL, 2.5, "jpg", 92))
+            cover_ok = ToolUtil.GetCoverScaleModel(2.0, "jpg")
+            self.assertEqual((cover_ok.get("model_name"), cover_ok.get("scale")), (Setting.CoverLookModelName.defaultV, 2.0))
+
+        with patch.object(config, "CanWaifu2x", True), \
+             patch("tools.sr_models.SrModelManager.ValidateModelForRun", side_effect=lambda n, tta=False: (41, "") if n == DEFAULT_FALLBACK_MODEL else (0, "missing")), \
+             patch("tools.sr_models.SrModelManager.ResolveModelIndex", side_effect=lambda n, tta=False: 41 if n == DEFAULT_FALLBACK_MODEL else 129):
+            cover_fb = ToolUtil.GetCoverScaleModel(2.0, "jpg")
+            self.assertEqual((cover_fb.get("model_name"), cover_fb.get("model"), cover_fb.get("scale")), (DEFAULT_FALLBACK_MODEL, 41, 2.0))
 
     def test_sr_rule_dialog_setting_view_and_read_tool_visibility(self):
         parent = QWidget()
@@ -326,7 +360,10 @@ class SrRulesTests(SettingsGuardMixin, unittest.TestCase):
         self.addCleanup(dlg.deleteLater)
         saved = []
         dlg.RulesSaved.connect(saved.append)
-        self.assertEqual((dlg.tierTable.rowCount(), dlg.ruleTable.rowCount(), dlg.maxInputDimSpin.value()), (2, 3, 4000))
+        self.assertEqual((dlg.tierTable.rowCount(), dlg.ruleTable.rowCount(), dlg.maxInputDimSpin.value(), dlg.outputFormatBox.currentData()), (2, 3, 4000, "jpg"))
+        self.assertFalse(dlg.outputFormatBox.isHidden())
+        dlg.outputFormatBox.setCurrentIndex(dlg.outputFormatBox.findData("png"))
+        self.assertEqual(dlg.CollectConfig().output_format, "png")
         dlg._AddTagRuleRow()
         self.assertEqual(dlg.ruleTable.rowCount(), 4)
         dlg.ruleTable.selectRow(3)
@@ -335,13 +372,14 @@ class SrRulesTests(SettingsGuardMixin, unittest.TestCase):
         dlg.maxInputDimSpin.setValue(4096)
         self.assertEqual(dlg.CollectConfig().max_input_dim, 4096)
         dlg._ResetToDefault()
-        self.assertEqual(dlg.maxInputDimSpin.value(), 4000)
+        self.assertEqual((dlg.maxInputDimSpin.value(), dlg.outputFormatBox.currentData()), (4000, "jpg"))
         dlg._OnSave()
         self.assertEqual(saved, ["look"])
 
         dlg_down = SettingSrRuleView(parent, scene="download")
         self.addCleanup(dlg_down.deleteLater)
-        self.assertEqual(dlg_down.maxInputDimSpin.value(), 0)
+        self.assertEqual((dlg_down.maxInputDimSpin.value(), dlg_down.CollectConfig().output_format), (0, ""))
+        self.assertTrue(dlg_down.outputFormatBox.isHidden())
 
         sv = SettingView()
         self.addCleanup(sv.deleteLater)

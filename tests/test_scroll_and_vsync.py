@@ -410,6 +410,81 @@ class ReadScrollerAndGraphicsTests(unittest.TestCase):
             view._sw_scroll_by(-400.0)
             self.assertEqual(view._page, 0)
 
+    def test_reader_side_buttons_flip_pages_scroll_and_block_main_back(self):
+        from PySide6.QtCore import QPointF
+        from PySide6.QtGui import QMouseEvent
+        from view.main.main_view import MainView
+
+        def _send_side(widget, button):
+            pos = QPointF(10.0, 10.0)
+            press = QMouseEvent(QEvent.Type.MouseButtonPress, pos, pos, button, button, Qt.NoModifier)
+            release = QMouseEvent(QEvent.Type.MouseButtonRelease, pos, pos, button, Qt.NoButton, Qt.NoModifier)
+            widget.mousePressEvent(press)
+            widget.mouseReleaseEvent(release)
+            return press, release
+
+        view = self._make_reader_view(item_count=4, w=600, h=420)
+        view._page_anim_enabled = False
+
+        # Page mode (LeftRight & RightLeftDouble): Forward -> next page, Back -> prev page, event accepted
+        for mode in (ReadMode.LeftRight, ReadMode.RightLeftDouble):
+            view._mode = mode
+            view._page = 0
+            view._relayout_all()
+            ev_fwd, ev_rel = _send_side(view, Qt.ForwardButton)
+            self.assertTrue(ev_fwd.isAccepted() and ev_rel.isAccepted())
+            self.assertEqual(view._page, 1)
+            ev_back, _ = _send_side(view, Qt.BackButton)
+            self.assertTrue(ev_back.isAccepted())
+            self.assertEqual(view._page, 0)
+
+        # UpDown scroll mode: short page jumps item height (+1), tall page caps at viewport height
+        view._mode = ReadMode.UpDown
+        for it in view._items:
+            it._size = QSize(600, 300)
+            it._size_known = True
+        view._relayout_all()
+        view._set_scroll_min_s(0.0)
+        expected_h = min(view._viewport_len(), view._items[0]._h + 1)
+        _send_side(view, Qt.ForwardButton)
+        self.assertAlmostEqual(view._scroller._target_s, expected_h, delta=1.5)
+        view._scroller.stop()
+        view._set_scroll_min_s(expected_h)
+        _send_side(view, Qt.BackButton)
+        self.assertAlmostEqual(view._scroller._target_s, 0.0, delta=1.5)
+        view._scroller.stop()
+
+        # LeftRightScroll & RightLeftScroll: jumps item width (capped at viewport width) along reading axis
+        for mode in (ReadMode.LeftRightScroll, ReadMode.RightLeftScroll):
+            view._mode = mode
+            for it in view._items:
+                it._size = QSize(320, 420)
+                it._size_known = True
+            view._relayout_all()
+            view._set_scroll_min_s(0.0)
+            expected_w = min(view._viewport_len(), view._items[0]._w + 1)
+            _send_side(view, Qt.ForwardButton)
+            self.assertAlmostEqual(view._scroller._target_s, expected_w, delta=1.5)
+            view._scroller.stop()
+            view._set_scroll_min_s(expected_w)
+            _send_side(view, Qt.BackButton)
+            self.assertAlmostEqual(view._scroller._target_s, 0.0, delta=1.5)
+            view._scroller.stop()
+
+        # MainView does not navigate background stack when reader is active (totalStackWidget index == 1)
+        fake_main = MainView.__new__(MainView)
+        calls = []
+        fake_main.totalStackWidget = type("_S", (), {"currentIndex": lambda self: 1})()
+        fake_main.readView = type("_RV", (), {"scrollArea": type("_SA", (), {"handle_side_button": lambda self, fwd: calls.append(fwd)})()})()
+        fake_main.SwitchWidgetNext = lambda: calls.append("main_next")
+        fake_main.SwitchWidgetLast = lambda: calls.append("main_last")
+        ev_b = QMouseEvent(QEvent.Type.MouseButtonPress, QPointF(5, 5), QPointF(5, 5), Qt.BackButton, Qt.BackButton, Qt.NoModifier)
+        ev_f = QMouseEvent(QEvent.Type.MouseButtonPress, QPointF(5, 5), QPointF(5, 5), Qt.ForwardButton, Qt.ForwardButton, Qt.NoModifier)
+        MainView.mousePressEvent(fake_main, ev_b)
+        MainView.mousePressEvent(fake_main, ev_f)
+        self.assertTrue(ev_b.isAccepted() and ev_f.isAccepted())
+        self.assertEqual(calls, [False, True])
+
 
 class ComicListScrollTests(SettingsGuardMixin, unittest.TestCase):
     @classmethod
