@@ -4,6 +4,7 @@ import ipaddress
 import json
 import re
 import struct
+import sys
 import time
 
 from config import config
@@ -375,6 +376,11 @@ class ServerReq(object):
     def __str__(self):
         return self.GetPri()
 
+    def GetPlatform(self):
+        if sys.platform == "win32":
+            return sys.platform
+        return platform.platform()
+
     def GetHeader(self, _url: str, method: str) -> dict:
         token, tokenparam = JmCryptoTool.token_and_tokenparam_v3(
             self.now, GlobalConfig.HeaderVer.value
@@ -418,7 +424,7 @@ class CheckUpdateReq(ServerReq):
         method = "GET"
         data = dict()
         data["version"] = config.RealVersion
-        data["platform"] = platform.platform()
+        data["platform"] = self.GetPlatform()
         params = ToolUtil.DictToUrl(data)
         if not isPre:
             newList = [v + "/version.txt?" + params for v in url2List[1:]]
@@ -442,7 +448,7 @@ class CheckUpdateInfoReq(ServerReq):
         method = "GET"
         data = dict()
         data["version"] = config.RealVersion
-        data["platform"] = platform.platform()
+        data["platform"] = self.GetPlatform()
         params = ToolUtil.DictToUrl(data)
         url = url2List[0] + "/{}.txt?".format(newVersion) + params
         super(self.__class__, self).__init__(url, {}, method)
@@ -461,7 +467,7 @@ class CheckUpdateConfigReq(ServerReq):
         method = "GET"
         data = dict()
         data["version"] = config.RealVersion
-        data["platform"] = platform.platform()
+        data["platform"] = self.GetPlatform()
         params = ToolUtil.DictToUrl(data)
         url = url2List[0] + "/config.txt?" + params
         super(self.__class__, self).__init__(url, {}, method)

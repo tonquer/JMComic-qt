@@ -129,10 +129,6 @@ jobs:
         python -m pip install --upgrade pip
         pip install pyinstaller
         pip install -r src\requirements.txt
-
-        Invoke-WebRequest -Uri "https://github.com/upx/upx/releases/download/v5.0.1/upx-5.0.1-win64.zip" -OutFile "upx.zip"
-        Expand-Archive -Path "upx.zip" -DestinationPath "$env:RUNNER_TEMP\upx" -Force
-        Remove-Item "upx.zip"
     - name: Build
       run: |
         python script/build_qrc.py
@@ -150,7 +146,7 @@ jobs:
           if (-not $found) { throw "Required VS runtime DLL not found: $dllName" }
           $vsBinArgs += @("--add-binary", "$found;.")
         }
-        pyinstaller -y --hidden-import=sr_vulkan_plugin_heif --hidden-import=_cffi_backend --collect-all curl_cffi $vsBinArgs --upx-exclude vcomp140.dll --upx-exclude msvcp140.dll -F -w -i icon.ico start.py --upx-dir "$env:RUNNER_TEMP\upx\upx-5.0.1-win64"
+        pyinstaller -y --noupx --hidden-import=sr_vulkan_plugin_heif --hidden-import=_cffi_backend --collect-all curl_cffi $vsBinArgs -F -w -i icon.ico start.py
         $pkg = "jmcomic"
         Remove-Item -Recurse -Force $pkg -ErrorAction SilentlyContinue
         New-Item $pkg -ItemType Directory
@@ -192,8 +188,9 @@ jobs:
         rm -rf ubuntu
         cp -r ../../res/ubuntu .
         find start -name "libxkbcommon*" -delete
-        cp -r start/* ubuntu/opt/jmcomic/
+        cp -r start/* ubuntu/opt/JMComic/
         chmod -R 755 ubuntu
+        chmod 644 ubuntu/DEBIAN/control
         dpkg-deb --root-owner-group -b ubuntu jmcomic.deb
         mv jmcomic.deb ../../${{ env.PACKAGENAME }}.deb
         cd ../..
