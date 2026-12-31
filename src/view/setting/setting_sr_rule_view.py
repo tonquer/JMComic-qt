@@ -145,6 +145,18 @@ class SettingSrRuleView(BaseMaskDialog):
 
         guard_row = QHBoxLayout()
         guard_row.setSpacing(10)
+
+        guard_row.addWidget(QLabel("原图最大边 ≤", tier_card))
+        self.maxInputDimSpin = WheelSpinBox(tier_card)
+        self.maxInputDimSpin.setRange(0, 32768)
+        self.maxInputDimSpin.setSingleStep(100)
+        self.maxInputDimSpin.setSuffix(" p")
+        self.maxInputDimSpin.setSpecialValueText("不限制")
+        self.maxInputDimSpin.setToolTip("为了保证速度，图片分辨率（宽/高较大值）小于等于该值时才进行转换，超过则跳过超分；设为 0 不限制")
+        self.maxInputDimSpin.setFixedWidth(124)
+        self.maxInputDimSpin.valueChanged.connect(self._OnAnyConfigChanged)
+        guard_row.addWidget(self.maxInputDimSpin)
+
         guard_row.addWidget(QLabel("条漫长宽比 ≥", tier_card))
         self.stripRatioSpin = WheelDoubleSpinBox(tier_card)
         self.stripRatioSpin.setRange(0.0, 20.0)
@@ -179,10 +191,12 @@ class SettingSrRuleView(BaseMaskDialog):
         self.maxOutputDimSpin.valueChanged.connect(self._OnAnyConfigChanged)
         guard_row.addWidget(self.maxOutputDimSpin)
 
+        guard_row.addStretch(1)
+        tier_layout.addLayout(guard_row)
+
         self.tierHintLabel = QLabel("", tier_card)
         self.tierHintLabel.setProperty("role", "muted")
-        guard_row.addWidget(self.tierHintLabel, 1)
-        tier_layout.addLayout(guard_row)
+        tier_layout.addWidget(self.tierHintLabel)
 
         root.addWidget(tier_card)
 
@@ -328,6 +342,7 @@ class SettingSrRuleView(BaseMaskDialog):
         try:
             idx = self.dimModeBox.findData(cfg.dim_mode)
             self.dimModeBox.setCurrentIndex(idx if idx >= 0 else 0)
+            self.maxInputDimSpin.setValue(int(cfg.max_input_dim))
             self.stripRatioSpin.setValue(float(cfg.strip_aspect_ratio))
             self.stripMaxScaleSpin.setValue(float(cfg.strip_max_scale))
             self.maxOutputDimSpin.setValue(int(cfg.max_output_dim))
@@ -389,6 +404,7 @@ class SettingSrRuleView(BaseMaskDialog):
         cfg = SrRuleConfig(
             dim_mode=dim_mode,
             scale_tiers=tiers,
+            max_input_dim=int(self.maxInputDimSpin.value()),
             max_output_dim=int(self.maxOutputDimSpin.value()),
             max_output_pixels=64000000,
             strip_aspect_ratio=round(float(self.stripRatioSpin.value()), 2),
@@ -481,10 +497,13 @@ class SettingSrRuleView(BaseMaskDialog):
             range_str = "{} < {}p".format(dim_label, d) if low == 0 else "{} {}p ~ {}p".format(dim_label, low, d)
             act_str = "{:g}x 超分".format(s) if s > 0 else "跳过超分"
             item.setText("{} → {}".format(range_str, act_str))
+        hints = []
+        max_in = int(self.maxInputDimSpin.value())
+        if max_in > 0:
+            hints.append("原图最大边 > {}p 自动跳过超分".format(max_in))
         if sorted_dims:
-            self.tierHintLabel.setText("超过最高档位（{} ≥ {}p）自动跳过超分".format(dim_label, sorted_dims[-1]))
-        else:
-            self.tierHintLabel.setText("")
+            hints.append("超过最高档位（{} ≥ {}p）自动跳过超分".format(dim_label, sorted_dims[-1]))
+        self.tierHintLabel.setText("；".join(hints))
 
     # ---- Tag Rule Table Helpers ----
 

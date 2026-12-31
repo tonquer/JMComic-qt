@@ -73,6 +73,7 @@ class BookEps(object):
         self.epsUrl = ""    # 链接
         self.epsId = ""     # 章节Id，和bookId类似
         self.sort = 0
+        self.sortName = ""
         self.time = ""
 
         # self.pages = 0         # 总页数
@@ -93,6 +94,12 @@ class BookEps(object):
 
     def Copy(self, o):
         assert isinstance(o, BookEps)
+        if self.epsId and o.epsId and str(self.epsId) != str(o.epsId):
+            self.pictureUrl = {}
+            self.pictureName = {}
+            self.allIndex = []
+            self.series_id = 0
+            self.scrambleId = 0
         if o.index >= 0:
             self.index = o.index
         if o.title:
@@ -103,7 +110,10 @@ class BookEps(object):
             self.epsUrl = o.epsUrl
         if o.epsId:
             self.epsId = o.epsId
-        if o.sort:
+        if getattr(o, "sortName", ""):
+            self.sortName = o.sortName
+            self.sort = o.sort
+        elif o.sort:
             self.sort = o.sort
         if o.time:
             self.time = o.time
@@ -137,6 +147,7 @@ class BookBaseInfo(object):
         self.price = 0
         self.purchased = False
         self.isLiked = False
+        self.realLink = ""
 
     @property
     def id(self):
@@ -174,16 +185,15 @@ class BookBaseInfo(object):
             self.actorList = o.actorList
         if o.category:
             self.category = o.category
-        if getattr(o, "isLiked", False):
-            self.isLiked = True
+        self.isLiked = bool(getattr(o, "isLiked", False))
         if o.updateDate:
             self.updateDate = o.updateDate
         if o.addTime:
             self.addTime = o.addTime
-        if o.price:
-            self.price = o.price
-        if o.purchased:
-            self.purchased = o.purchased
+        self.price = o.price
+        self.purchased = bool(o.purchased)
+        if getattr(o, "realLink", ""):
+            self.realLink = o.realLink
 
 
 class BookPageInfo(object):
@@ -228,11 +238,21 @@ class BookPageInfo(object):
             self.des = o.des
         if o.commentNum:
             self.commentNum = o.commentNum
-        for epsId, eps in o.epsInfo.items():
-            if epsId in self.epsInfo:
-                self.epsInfo[epsId].Copy(eps)
-            else:
-                self.epsInfo[epsId] = eps
+        if o.epsInfo:
+            oldByEpsId = {}
+            for oldEps in self.epsInfo.values():
+                if oldEps.epsId:
+                    oldByEpsId[str(oldEps.epsId)] = oldEps
+            newEpsInfo = {}
+            for epsIdx, eps in o.epsInfo.items():
+                prev = oldByEpsId.get(str(eps.epsId)) if eps.epsId else self.epsInfo.get(epsIdx)
+                if prev is not None and (not prev.epsId or not eps.epsId or str(prev.epsId) == str(eps.epsId)):
+                    prev.Copy(eps)
+                    prev.index = epsIdx
+                    newEpsInfo[epsIdx] = prev
+                else:
+                    newEpsInfo[epsIdx] = eps
+            self.epsInfo = newEpsInfo
 
 
 class BookInfo(object):
@@ -281,10 +301,11 @@ class BookMgr(Singleton):
     def UpdateBookInfoList(self, bookList):
         for info in bookList:
             assert isinstance(info, BookInfo)
-            if info.baseInfo.id in self.books:
+            bookId = str(info.baseInfo.id)
+            if bookId in self.books:
                 # TODO
                 continue
-            self.books[info.baseInfo.id] = info
+            self.books[bookId] = info
 
     def UpdateBookInfo(self, bookId, info):
         bookId = str(bookId)
@@ -295,6 +316,7 @@ class BookMgr(Singleton):
             return
         book.baseInfo.Copy(info.baseInfo)
         book.pageInfo.Copy(info.pageInfo)
+        book.related_list = list(info.related_list)
         return
 
     def UpdateBookPicture(self, bookId, epsId, aid, minAid, pictureUrl, pictureName):

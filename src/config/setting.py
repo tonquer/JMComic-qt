@@ -196,20 +196,9 @@ class Setting:
     CoverLookScale = SettingValue("Waifu2xSetting", 2.0, False)
 
     IsOpenWaifu = SettingValue("Waifu2xSetting", 0, False)
-    LookMaxNum = SettingValue("Waifu2xSetting", 4096, False)
-    LookModelName = SettingValue("Waifu2xSetting", "MODEL_WAIFU2X_ANIME_UP2X_DENOISE3X", False)
-    # LookModel = SettingValue("Waifu2xSetting", 0, False)
-    # LookNoise = SettingValue("Waifu2xSetting", 3, False)
-    LookScale = SettingValue("Waifu2xSetting", 2.0, False)
-    LookUseSrRules = SettingValue("Waifu2xSetting", 1, False)
     LookSrRules = SettingValue("Waifu2xSetting", "", False)
 
     DownloadAuto = SettingValue("Waifu2xSetting", 0, False)
-    DownloadModelName = SettingValue("Waifu2xSetting", "MODEL_WAIFU2X_CUNET_UP2X_DENOISE3X", False)
-    # DownloadModel = SettingValue("Waifu2xSetting", 1, False)
-    # DownloadNoise = SettingValue("Waifu2xSetting", 3, False)
-    DownloadScale = SettingValue("Waifu2xSetting", 2.0, False)
-    DownloadUseSrRules = SettingValue("Waifu2xSetting", 1, False)
     DownloadSrRules = SettingValue("Waifu2xSetting", "", False)
     AuthorUpdateMaxFavPages = SettingValue("Other", 20, False)
     AuthorUpdateMaxAuthors = SettingValue("Other", 50, False)
@@ -398,6 +387,12 @@ class Setting:
     @staticmethod
     def GetStatePath():
         return Setting._xdgDir("XDG_STATE_HOME", ".local/state")
+
+    @staticmethod
+    def GetModelPath():
+        if sys.platform == "win32":
+            return "models"
+        return os.path.join(Setting.GetStatePath(), "models")
 
     @staticmethod
     def GetLogPath():

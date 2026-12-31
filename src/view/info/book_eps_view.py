@@ -56,8 +56,9 @@ class BookEpsView(QtWidgets.QWidget, Ui_BookEps, QtTaskBase):
         if not info:
             return
         downloadEpsId = QtOwner().downloadView.GetDownloadEpsId(self.bookId)
-        for index, epsInfo in info.pageInfo.epsInfo.items():
-            label = QLabel(str(index + 1) + "-" + epsInfo.title)
+        for index in sorted(info.pageInfo.epsInfo.keys()):
+            epsInfo = info.pageInfo.epsInfo[index]
+            label = QLabel(epsInfo.title)
             label.setAlignment(Qt.AlignCenter)
             # label.setStyleSheet("color: rgb(196, 95, 125);")
             font = QFont()

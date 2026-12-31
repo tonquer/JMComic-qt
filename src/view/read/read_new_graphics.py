@@ -3509,7 +3509,7 @@ class ReadNewGraphics(QGraphicsView):
             )
             if not model or item.isAnima:
                 item._waifu2x_state = -1
-                item._waifu_skipped_by_rule = (not item.isAnima and bool(Setting.LookUseSrRules.value))
+                item._waifu_skipped_by_rule = (not item.isAnima)
                 if item._waifu_skipped_by_rule:
                     from tools.sr_rules import SrRuleEngine
                     m = SrRuleEngine.Evaluate(w, h, categories=self.read_view.category, tags=self.read_view.tags, scene="look", check_availability=False)
@@ -3603,7 +3603,7 @@ class ReadNewGraphics(QGraphicsView):
             )
             if not model or item.isAnima:
                 item._waifu2x_state = -1
-                item._waifu_skipped_by_rule = (not item.isAnima and bool(Setting.LookUseSrRules.value))
+                item._waifu_skipped_by_rule = (not item.isAnima)
                 if item._waifu_skipped_by_rule:
                     from tools.sr_rules import SrRuleEngine
                     m = SrRuleEngine.Evaluate(w, h, categories=self.read_view.category, tags=self.read_view.tags, scene="look", check_availability=False)

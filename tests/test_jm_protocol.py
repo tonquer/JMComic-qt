@@ -229,6 +229,110 @@ class JmParserAndUserStateTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             JmParser.LoadsJson(b"", url=url, allowEmpty=False)
 
+    def test_parse_book_info2_duplicate_sort_fields_and_book_mgr_cache(self):
+        from tools.book import BookMgr
+
+        Str.Reload()
+        longName = "超长番外标题" * 20
+        payload = {
+            "id": 264793,
+            "series_id": "264793",
+            "name": "测试连载",
+            "likes": "120",
+            "total_views": "9999",
+            "addtime": "1700000000",
+            "price": "10",
+            "purchased": "false",
+            "author": ["作者甲"],
+            "tags": ["全彩"],
+            "works": ["原作"],
+            "actors": ["角色"],
+            "description": "简介",
+            "comment_total": "15",
+            "total_photos": "188",
+            "liked": "0",
+            "is_favorite": "1",
+            "real_link": "https://example.invalid/real",
+            "related_list": [
+                {"id": 300001, "name": "相关本1", "author": "关联作者"},
+                {"id": "300002", "name": "相关本2", "author": ["A", "B"]},
+            ],
+            "series": [
+                {"id": 1000, "sort": "0", "name": "序章"},
+                {"id": "1001", "sort": "1", "name": ""},
+                {"id": "1002", "sort": "1", "name": ""},
+                {"id": "1003", "sort": "1", "name": "番外"},
+                {"id": "1004", "sort": "1.5", "name": "插曲"},
+                {"id": "1005", "sort": "2", "name": ""},
+                {"id": "1006", "sort": "3", "name": longName},
+                {"id": "1007", "sort": "3", "name": longName},
+            ],
+        }
+        book, isFav = JmParser.ParseBookInfo2(json.dumps(payload))
+        self.assertTrue(isFav)
+        self.assertEqual((book.id, book.baseInfo.price, book.baseInfo.purchased, book.baseInfo.isLiked), ("264793", 10, False, False))
+        self.assertEqual((book.pageInfo.pages, book.baseInfo.realLink), (188, "https://example.invalid/real"))
+        self.assertEqual(len(book.related_list), 2)
+        self.assertEqual((book.related_list[0].id, book.related_list[0].baseInfo.author), ("300001", "关联作者"))
+        self.assertEqual((book.related_list[1].baseInfo.author, book.related_list[1].baseInfo.authorList), ("A, B", ["A", "B"]))
+
+        eps = book.pageInfo.epsInfo
+        self.assertEqual(list(eps.keys()), list(range(8)))
+        self.assertEqual((eps[0].epsId, eps[0].sort, eps[0].sortName, eps[0].title), ("1000", 0, "0", "第0话_序章"))
+        self.assertEqual((eps[1].title, eps[2].title, eps[3].title), ("第1话 (1)", "第1话 (2)", "第1话_番外"))
+        self.assertEqual((eps[4].sortName, eps[4].title, eps[5].title), ("1.5", "第1.5话_插曲", "第2话"))
+        # Every episode maps to a distinct sanitized download directory name (including long truncated titles)
+        saveNames = [ToolUtil.GetCanSaveName(eps[i].title).lower() for i in range(8)]
+        self.assertEqual(len(saveNames), len(set(saveNames)))
+
+        # Free comic with purchased="" and single-chapter images fallback
+        singleBook, singleFav = JmParser.ParseBookInfo2({
+            "id": "500001", "name": "单本", "price": "0", "purchased": "",
+            "liked": True, "is_favorite": False, "images": ["00001.webp", "00002.webp"],
+        })
+        self.assertEqual((singleFav, singleBook.baseInfo.price, singleBook.baseInfo.purchased, singleBook.baseInfo.isLiked), (False, 0, True, True))
+        self.assertEqual((singleBook.pageInfo.pages, singleBook.pageInfo.epsInfo[0].epsId, singleBook.pageInfo.epsInfo[0].sortName), (2, "500001", "1"))
+
+        # Empty/malformed payload does not crash
+        emptyBook, emptyFav = JmParser.ParseBookInfo2("")
+        self.assertEqual((emptyBook.id, emptyFav, len(emptyBook.pageInfo.epsInfo)), ("", False, 1))
+
+        # BookMgr.UpdateBookInfo syncs related_list and avoids cross-episode picture leakage on reorder/deletion
+        mgr = BookMgr()
+        oldBooks = dict(mgr.books)
+        self.addCleanup(lambda: (mgr.books.clear(), mgr.books.update(oldBooks)))
+        mgr.books.clear()
+
+        listStub = JmParser.ParseBookInfo({"id": 264793, "name": "列表缓存"})
+        mgr.UpdateBookInfoList([listStub])
+        mgr.UpdateBookInfo("264793", book)
+        cached = mgr.GetBook("264793")
+        self.assertEqual(len(cached.related_list), 2)
+
+        # Populate chapter pictures for epsId 1001 (index 1) and 1005 (index 5)
+        cached.pageInfo.epsInfo[1].pictureUrl = {0: "/media/photos/1001/00001.webp"}
+        cached.pageInfo.epsInfo[1].scrambleId = 220980
+        cached.pageInfo.epsInfo[5].pictureUrl = {0: "/media/photos/1005/00001.webp"}
+        cached.pageInfo.epsInfo[5].scrambleId = 220980
+
+        # Refresh with reordered & trimmed series (1005 moved to index 0, new 1009 at index 1)
+        refreshed, _ = JmParser.ParseBookInfo2({
+            "id": "264793", "name": "测试连载", "price": "10", "purchased": True,
+            "series": [
+                {"id": "1005", "sort": "2", "name": ""},
+                {"id": "1009", "sort": "3", "name": "新章"},
+            ],
+        })
+        mgr.UpdateBookInfo("264793", refreshed)
+        cached = mgr.GetBook("264793")
+        self.assertEqual(list(cached.pageInfo.epsInfo.keys()), [0, 1])
+        self.assertTrue(cached.baseInfo.purchased)
+        self.assertEqual(cached.pageInfo.epsInfo[0].epsId, "1005")
+        self.assertEqual(cached.pageInfo.epsInfo[0].pictureUrl, {0: "/media/photos/1005/00001.webp"})
+        self.assertEqual(cached.pageInfo.epsInfo[1].epsId, "1009")
+        self.assertEqual(cached.pageInfo.epsInfo[1].pictureUrl, {})
+        self.assertEqual(cached.pageInfo.epsInfo[1].scrambleId, 0)
+
     def test_user_level_favorite_tags_and_unread_cache(self):
         u = User()
         self.assertIsNone(u.GetLevelInt())

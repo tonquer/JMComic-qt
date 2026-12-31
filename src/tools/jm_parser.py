@@ -215,18 +215,62 @@ class JmParser:
 
 
     @staticmethod
+    def _DedupeEpisodeTitles(items: List[Tuple[Any, str]]) -> None:
+        from tools.tool import ToolUtil
+
+        maxLen = 254 // 3 - 1
+        entries = []
+        counts: Dict[str, int] = {}
+        for epsInfo, baseTitle in items:
+            normKey = ToolUtil.GetCanSaveName(baseTitle).lower()
+            entries.append((epsInfo, baseTitle, normKey))
+            counts[normKey] = counts.get(normKey, 0) + 1
+
+        usedKeys = set()
+        groupSeq: Dict[str, int] = {}
+        for epsInfo, baseTitle, normKey in entries:
+            if counts[normKey] == 1 and normKey not in usedKeys:
+                epsInfo.title = baseTitle
+                usedKeys.add(normKey)
+                continue
+
+            seq = groupSeq.get(normKey, 0) + 1
+            while True:
+                suffix = " ({})".format(seq)
+                candidate = baseTitle + suffix
+                candKey = ToolUtil.GetCanSaveName(candidate).lower()
+                if candKey == normKey or candKey in usedKeys:
+                    basePrefix = ToolUtil.GetCanSaveName(baseTitle)[: max(1, maxLen - len(suffix))].rstrip(" .")
+                    candidate = (basePrefix or "_") + suffix
+                    candKey = ToolUtil.GetCanSaveName(candidate).lower()
+                if candKey not in usedKeys:
+                    groupSeq[normKey] = seq
+                    usedKeys.add(candKey)
+                    epsInfo.title = candidate
+                    break
+                seq += 1
+
+    @staticmethod
     def ParseBookInfo2(result: Union[str, bytes, dict]):
         from tools.book import BookEps, BookInfo
         from tools.str import Str
 
         raw = JmParser.LoadsJson(result)
+        if not isinstance(raw, dict):
+            raw = {}
         b = BookInfo()
-        bookId = raw["id"]
-        b.baseInfo.coverUrl = "/media/albums/{}_3x4.jpg".format(bookId)
+        rawId = raw.get("id")
+        bookId = str(rawId).strip() if rawId is not None else ""
         b.baseInfo.bookId = bookId
-        if raw.get("series_id") and raw.get("series_id") != "0":
-            b.baseInfo.series_id = raw.get("series_id")
-        b.baseInfo.title = raw.get("name")
+        if bookId:
+            b.baseInfo.coverUrl = "/media/albums/{}_3x4.jpg".format(bookId)
+
+        rawSeriesId = raw.get("series_id")
+        seriesId = str(rawSeriesId).strip() if rawSeriesId is not None else ""
+        if seriesId and seriesId != "0":
+            b.baseInfo.series_id = seriesId
+
+        b.baseInfo.title = raw.get("name") or ""
         b.baseInfo.likes = raw.get("likes")
         b.baseInfo.views = raw.get("total_views")
         addTime = raw.get("addtime", "")
@@ -235,42 +279,78 @@ class JmParser:
         elif isinstance(addTime, str) and addTime.isdigit():
             b.baseInfo.addTime = int(addTime)
 
-        if raw.get("price"):
-            b.baseInfo.price = raw.get("price", 0)
-        if raw.get("purchased"):
-            b.baseInfo.purchased = raw.get("purchased", True)
+        b.baseInfo.price = JmParser._SafeInt(raw.get("price"), 0)
+        rawPurchased = raw.get("purchased")
+        if rawPurchased == "":
+            b.baseInfo.purchased = b.baseInfo.price <= 0
+        elif rawPurchased is not None:
+            b.baseInfo.purchased = JmParser._ToBoolFlag(rawPurchased)
+
         b.baseInfo.authorList = raw.get("author") or []
         b.baseInfo.tagList = raw.get("tags", []) or []
         b.baseInfo.workList = raw.get("works", []) or []
         b.baseInfo.actorList = raw.get("actors", []) or []
-        b.pageInfo.des = raw.get("description")
+        b.baseInfo.realLink = str(raw.get("real_link") or "").strip()
+        b.pageInfo.des = raw.get("description") or ""
         b.pageInfo.commentNum = JmParser._SafeInt(raw.get("comment_total"), 0)
-        b.baseInfo.isLiked = bool(raw.get("liked", False))
-        isFavorite = raw.get("is_favorite")
+        totalPhotos = JmParser._SafeInt(raw.get("total_photos"), 0)
+        if totalPhotos > 0:
+            b.pageInfo.pages = totalPhotos
+        b.baseInfo.isLiked = JmParser._ToBoolFlag(raw.get("liked", False))
+        isFavorite = JmParser._ToBoolFlag(raw.get("is_favorite", False))
 
         for relatedDict in raw.get("related_list", []) or []:
+            if not isinstance(relatedDict, dict):
+                continue
             related = BookInfo()
-            related.baseInfo.id = relatedDict.get("id", "")
-            related.baseInfo.coverUrl = "/media/albums/{}_3x4.jpg".format(related.id)
-            related.baseInfo.title = relatedDict.get("name", "")
-            related.baseInfo.author = [relatedDict.get("author", "")]
+            rawRelId = relatedDict.get("id")
+            relId = str(rawRelId).strip() if rawRelId is not None else ""
+            related.baseInfo.id = relId
+            if relId:
+                related.baseInfo.coverUrl = "/media/albums/{}_3x4.jpg".format(relId)
+            related.baseInfo.title = relatedDict.get("name", "") or ""
+            relAuthor = relatedDict.get("author", "")
+            if isinstance(relAuthor, list):
+                related.baseInfo.authorList = [str(a).strip() for a in relAuthor if str(a or "").strip()]
+                related.baseInfo.author = ", ".join(related.baseInfo.authorList)
+            else:
+                relAuthorStr = str(relAuthor or "").strip()
+                related.baseInfo.author = relAuthorStr
+                related.baseInfo.authorList = [relAuthorStr] if relAuthorStr else []
             b.related_list.append(related)
 
         series = raw.get("series", [])
-        if series:
-            for index, v in enumerate(series):
+        if isinstance(series, list) and series:
+            epsTitleItems = []
+            for v in series:
+                if not isinstance(v, dict):
+                    continue
+                index = len(epsTitleItems)
                 epsInfo = BookEps()
                 epsInfo.index = index
-                epsInfo.sort = JmParser._SafeInt(v.get("sort"), index + 1)
-                if v.get("name"):
-                    epsInfo.title = Str.GetStr(Str.EpisodeTitleWithName).format(epsInfo.index + 1, v.get("name"))
+                rawSort = v.get("sort")
+                sortLabel = str(rawSort).strip() if rawSort is not None else ""
+                if not sortLabel:
+                    sortLabel = str(index + 1)
+                epsInfo.sortName = sortLabel
+                epsInfo.sort = JmParser._SafeInt(sortLabel, index + 1)
+                epsName = str(v.get("name") or "").strip()
+                if epsName:
+                    baseTitle = Str.GetStr(Str.EpisodeTitleWithName).format(sortLabel, epsName)
                 else:
-                    epsInfo.title = Str.GetStr(Str.EpisodeTitle).format(epsInfo.index + 1)
-                epsInfo.epsId = v.get("id")
-                epsInfo.epsName = v.get("name")
+                    baseTitle = Str.GetStr(Str.EpisodeTitle).format(sortLabel)
+                rawEpsId = v.get("id")
+                epsInfo.epsId = str(rawEpsId).strip() if rawEpsId is not None else ""
+                epsInfo.epsName = epsName
                 b.pageInfo.epsInfo[epsInfo.index] = epsInfo
-        else:
+                epsTitleItems.append((epsInfo, baseTitle))
+            if epsTitleItems:
+                JmParser._DedupeEpisodeTitles(epsTitleItems)
+        if not b.pageInfo.epsInfo:
             epsInfo = BookEps()
+            epsInfo.index = 0
+            epsInfo.sort = 1
+            epsInfo.sortName = "1"
             epsInfo.title = Str.GetStr(Str.EpisodeTitle).format(1)
             epsInfo.epsUrl = "/photo/{}".format(bookId)
             epsInfo.epsId = bookId

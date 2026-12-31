@@ -193,10 +193,11 @@ class ToolUtil(object):
     def GetLookScaleModel(category, w, h, mat="jpg", tags=None, manualOverride=None):
         if not config.CanWaifu2x:
             return {}
+        from tools.sr_rules import DEFAULT_FALLBACK_MODEL, SrRuleEngine
         if isinstance(manualOverride, dict) and manualOverride.get("model_name"):
             data = ToolUtil.GetModelByIndex(
-                manualOverride.get("model_name", Setting.LookModelName.value),
-                manualOverride.get("scale", Setting.LookScale.value),
+                manualOverride.get("model_name", DEFAULT_FALLBACK_MODEL),
+                manualOverride.get("scale", 2.0),
                 mat,
             )
             if not data:
@@ -209,68 +210,52 @@ class ToolUtil(object):
             data["rule_reason"] = "当前阅读临时手动覆盖"
             return data
 
-        if Setting.LookUseSrRules.value:
-            from tools.sr_rules import SrRuleEngine
-            match = SrRuleEngine.Evaluate(
-                w, h,
-                categories=category,
-                tags=tags,
-                scene="look",
-                check_availability=True,
-                fallback_model=Setting.LookModelName.value,
-            )
-            if not match.should_sr:
-                return {}
-            data = ToolUtil.GetModelByIndex(match.model_name, match.scale, mat)
-            if not data:
-                return {}
-            data["rule_name"] = match.rule_name
-            data["rule_reason"] = match.reason
-            data["is_rule"] = True
-            return data
-
-        data = ToolUtil.GetModelByIndex(Setting.LookModelName.value, Setting.LookScale.value, mat)
+        match = SrRuleEngine.Evaluate(
+            w, h,
+            categories=category,
+            tags=tags,
+            scene="look",
+            check_availability=True,
+        )
+        if not match.should_sr:
+            return {}
+        data = ToolUtil.GetModelByIndex(match.model_name, match.scale, mat)
         if not data:
             return {}
-        # 放大倍数不能过大，如果图片超过4k了，QImage无法显示出来，bug
-        if min(w, h) > 3000:
-            data["scale"] = 1
-        elif min(w, h) > 2000:
-            data["scale"] = 1.5
+        data["rule_name"] = match.rule_name
+        data["rule_reason"] = match.reason
+        data["is_rule"] = True
         return data
 
     @staticmethod
     def GetDownloadScaleModel(w, h, mat, categories=None, tags=None):
         if not config.CanWaifu2x:
             return {}
-        if Setting.DownloadUseSrRules.value:
-            from tools.sr_rules import SrRuleEngine
-            match = SrRuleEngine.Evaluate(
-                w, h,
-                categories=categories,
-                tags=tags,
-                scene="download",
-                check_availability=True,
-                fallback_model=Setting.DownloadModelName.value,
-            )
-            if not match.should_sr:
-                return {
-                    "skip_sr": True,
-                    "scale": 0,
-                    "model": 0,
-                    "model_name": "",
-                    "format": mat,
-                    "rule_name": match.rule_name,
-                    "rule_reason": match.reason,
-                }
-            data = ToolUtil.GetModelByIndex(match.model_name, match.scale, mat)
-            if not data:
-                return {}
-            data["rule_name"] = match.rule_name
-            data["rule_reason"] = match.reason
-            data["is_rule"] = True
-            return data
-        return ToolUtil.GetModelByIndex(Setting.DownloadModelName.value, Setting.DownloadScale.value, mat)
+        from tools.sr_rules import SrRuleEngine
+        match = SrRuleEngine.Evaluate(
+            w, h,
+            categories=categories,
+            tags=tags,
+            scene="download",
+            check_availability=True,
+        )
+        if not match.should_sr:
+            return {
+                "skip_sr": True,
+                "scale": 0,
+                "model": 0,
+                "model_name": "",
+                "format": mat,
+                "rule_name": match.rule_name,
+                "rule_reason": match.reason,
+            }
+        data = ToolUtil.GetModelByIndex(match.model_name, match.scale, mat)
+        if not data:
+            return {}
+        data["rule_name"] = match.rule_name
+        data["rule_reason"] = match.reason
+        data["is_rule"] = True
+        return data
 
     @staticmethod
     def _ExtractJxlCodestream(data):

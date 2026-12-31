@@ -52,9 +52,7 @@ class SettingView(QtWidgets.QWidget, Ui_SettingNew):
 
         self._settingBindings = self._CreateSettingBindings()
         self._modelBindings = (
-            (Setting.LookModelName, self.readModelName),
             (Setting.CoverLookModelName, self.coverModelName),
-            (Setting.DownloadModelName, self.downModelName),
         )
         self._ConnectSettingBindings()
         for setting, button in self._modelBindings:
@@ -584,11 +582,9 @@ class SettingView(QtWidgets.QWidget, Ui_SettingNew):
             BindCheck(Setting.IsUpdate, self.checkBox_IsUpdate),
             BindCheck(Setting.IsNotShowCloseTip, self.notShowCloseTipBox),
             BindCheck(Setting.IsOpenWaifu, self.readCheckBox),
-            BindCheck(Setting.LookUseSrRules, self.readUseRulesCheck, self.UpdateSrRuleSummary),
             BindCheck(Setting.PreDownWaifu2x, self.preDownWaifu2x),
             BindCheck(Setting.CoverIsOpenWaifu, self.coverCheckBox),
             BindCheck(Setting.DownloadAuto, self.downAuto),
-            BindCheck(Setting.DownloadUseSrRules, self.downUseRulesCheck, self.UpdateSrRuleSummary),
             BindCheck(Setting.IsOpenOpenGL, self.openglBox),
             BindCheck(Setting.PrefetchWholeChapter, self.prefetchWholeChapter),
             BindCheck(Setting.IsOpenMemCache, self.openMemBox, lambda: self._UpdateTaskCacheSetting()),
@@ -615,7 +611,6 @@ class SettingView(QtWidgets.QWidget, Ui_SettingNew):
             BindSpin(Setting.ScaleFactor, self.scaleBox),
             BindSpin(Setting.CoverSize, self.coverSize),
             BindSpin(Setting.CategorySize, self.categorySize),
-            BindSpin(Setting.LookMaxNum, self.lookMaxBox),
             BindSpin(Setting.CoverMaxNum, self.coverMaxBox),
             BindSpin(Setting.PicturePrefetchCount, self.prefetchCount),
             BindSpin(Setting.PicturePrefetchFrontCount, self.prefetchFrontCount),
@@ -624,9 +619,7 @@ class SettingView(QtWidgets.QWidget, Ui_SettingNew):
             BindSpin(Setting.MemCacheSize, self.memBox, after_save=lambda: self._UpdateTaskCacheSetting()),
             BindSpin(Setting.DiskCacheSize, self.diskBox, after_save=lambda: self._UpdateTaskCacheSetting()),
             BindSpin(Setting.DiskCacheDay, self.diskDayBox, after_save=lambda: self._UpdateTaskCacheSetting()),
-            BindSpin(Setting.LookScale, self.readScale, float),
             BindSpin(Setting.CoverLookScale, self.coverScale, float),
-            BindSpin(Setting.DownloadScale, self.downScale, float),
         )
 
     def _ConnectSettingBindings(self):
@@ -709,10 +702,11 @@ class SettingView(QtWidgets.QWidget, Ui_SettingNew):
     def UpdateSrRuleSummary(self):
         if not hasattr(self, "editReadRulesButton"):
             return
-        look_enabled = bool(Setting.LookUseSrRules.value)
-        self.editReadRulesButton.setEnabled(look_enabled)
-        down_enabled = bool(Setting.DownloadUseSrRules.value)
-        self.editDownRulesButton.setEnabled(down_enabled)
+        from tools.sr_rules import SrRuleEngine
+        self.editReadRulesButton.setEnabled(True)
+        self.editReadRulesButton.setToolTip(SrRuleEngine.FormatSummary(scene="look"))
+        self.editDownRulesButton.setEnabled(True)
+        self.editDownRulesButton.setToolTip(SrRuleEngine.FormatSummary(scene="download"))
         owner = QtOwner().owner
         if owner is not None and getattr(owner, "readView", None) is not None:
             qt_tool = getattr(owner.readView, "qtTool", None)
@@ -721,7 +715,9 @@ class SettingView(QtWidgets.QWidget, Ui_SettingNew):
 
     def SelectSrModelPath(self):
         from tools.sr_models import SrModelManager
-        start_dir = Setting.Waifu2xModelPath.value or SrModelManager.GetEffectiveModelPath() or ""
+        start_dir = SrModelManager.GetEffectiveModelPath()
+        if start_dir and not os.path.isdir(start_dir):
+            start_dir = os.path.dirname(start_dir) or ""
         url = QFileDialog.getExistingDirectory(self, Str.GetStr(Str.SelectFold), start_dir)
         if url:
             url = os.path.normpath(url)
@@ -731,11 +727,11 @@ class SettingView(QtWidgets.QWidget, Ui_SettingNew):
 
     def OpenSrModelPath(self):
         from tools.sr_models import SrModelManager
-        target = SrModelManager.GetEffectiveModelPath() or SrModelManager.GetDefaultPackageModelPath()
+        target = SrModelManager.GetEffectiveModelPath()
         if target and os.path.isdir(target):
             QDesktopServices.openUrl(QUrl.fromLocalFile(target))
         else:
-            QtOwner().ShowErrOne("模型目录不存在，请先选择有效的 models 文件夹")
+            QtOwner().ShowErrOne("模型目录不存在：{}".format(target))
 
     def OpenSrModelDownloadUrl(self):
         QDesktopServices.openUrl(QUrl(config.SrModelDownloadUrl))
@@ -744,25 +740,23 @@ class SettingView(QtWidgets.QWidget, Ui_SettingNew):
         if not hasattr(self, "modelPathStatusLabel"):
             return
         from tools.sr_models import SrModelManager
+        configured = (Setting.Waifu2xModelPath.value or "").strip()
         effective = SrModelManager.GetEffectiveModelPath()
         avail, total = SrModelManager.CountAvailableModels(effective)
-        if effective:
-            if not os.path.isdir(effective):
+        if not os.path.isdir(effective):
+            if configured:
                 text = "目录不存在：{}".format(effective)
                 role = "danger"
-            elif avail > 0:
-                text = "已检测到 {}/{} 个可用模型（目录：{}）".format(avail, total, effective)
-                role = "success"
             else:
-                text = "未在目录中检测到有效模型文件（需包含 waifu2x / janai 等子目录）：{}".format(effective)
+                text = "默认模型目录尚未创建，请下载模型包并放到默认目录（{}）".format(effective)
                 role = "warning"
+        elif avail > 0:
+            label = "目录" if configured else "默认目录"
+            text = "已检测到 {}/{} 个可用模型（{}：{}）".format(avail, total, label, effective)
+            role = "success"
         else:
-            if avail > 0:
-                text = "使用默认路径，已检测到 {}/{} 个可用模型".format(avail, total)
-                role = "success"
-            else:
-                text = "尚未配置模型目录，请下载模型包并选择 models 文件夹"
-                role = "warning"
+            text = "未在目录中检测到有效模型文件（需包含 waifu2x / janai 等子目录）：{}".format(effective)
+            role = "warning"
         self.modelPathStatusLabel.setText(text)
         if self.modelPathStatusLabel.property("role") != role:
             self.modelPathStatusLabel.setProperty("role", role)

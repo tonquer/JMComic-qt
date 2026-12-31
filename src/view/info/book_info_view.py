@@ -424,7 +424,8 @@ class BookInfoView(QtWidgets.QWidget, Ui_BookInfo, QtTaskBase):
                 self.commandLinkButton.setVisible(True)
 
             self.UpdateTitlePages()
-            self.StartCountPages(info)
+            # /album 已解析 total_photos（单章回退 images），无需逐章请求 comic_read 统计页数
+            # self.StartCountPages(info)
             font = QFont()
             font.setPointSize(12)
             font.setBold(True)

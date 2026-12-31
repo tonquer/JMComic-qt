@@ -115,9 +115,7 @@ class ReadNewView(QtWidgets.QWidget):
         return self.frame.scrollArea
 
     def retranslateUi(self, View):
-        from tools.sr_models import SrModelManager
         self.qtTool.retranslateUi(self.qtTool)
-        SrModelManager.SetModelButtonText(self.qtTool.modelNameButton, Setting.LookModelName.value)
 
     def SelectMenu(self, view):
         self.menuPos = QCursor.pos()

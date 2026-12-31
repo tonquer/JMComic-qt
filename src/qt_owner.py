@@ -576,7 +576,6 @@ class QtOwner(Singleton):
             view.RulesSaved.connect(callBack)
         view.show()
         return view
-        return
 
     def OpenFavoriteFold(self, bookId="", fid="", moveBack=None, foldChangeBack=None):
         from view.user.favorite_fold_view import FavoriteFoldView

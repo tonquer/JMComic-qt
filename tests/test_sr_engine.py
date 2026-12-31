@@ -115,6 +115,26 @@ class SrModelsTests(SettingsGuardMixin, unittest.TestCase):
             self.assertTrue(SrModelManager.IsModelFilesAvailable("MODEL_JANAI_AUTO_ESRGAN_UP2X", base_dir=tmp))
             self.assertFalse(SrModelManager.IsModelFilesAvailable("MODEL_JANAI_AUTO_ESRGAN_UP4X", base_dir=tmp))
 
+    def test_default_model_path_by_platform(self):
+        Setting.Waifu2xModelPath.SetValue("")
+        with patch("config.setting.sys.platform", "win32"):
+            expected_win = os.path.normpath(os.path.abspath("models"))
+            self.assertEqual(Setting.GetModelPath(), "models")
+            self.assertEqual(SrModelManager.GetDefaultModelPath(), expected_win)
+            self.assertEqual(SrModelManager.GetEffectiveModelPath(), expected_win)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            expected = os.path.normpath(os.path.join(tmp, "models"))
+            with patch("config.setting.sys.platform", "linux"), \
+                 patch.object(Setting, "GetStatePath", return_value=tmp):
+                self.assertEqual(Setting.GetModelPath(), expected)
+                self.assertEqual(SrModelManager.GetDefaultModelPath(), expected)
+                self.assertEqual(SrModelManager.GetEffectiveModelPath(), expected)
+
+            custom = os.path.normpath(os.path.join(tmp, "custom_models"))
+            Setting.Waifu2xModelPath.SetValue(custom)
+            self.assertEqual(SrModelManager.GetEffectiveModelPath(), custom)
+
     def test_task_waifu2x_run_load2_returns_model_index(self):
         mgr = object.__new__(TaskWaifu2x)
         TaskBase.__init__(mgr)
@@ -220,6 +240,13 @@ class SrRulesTests(SettingsGuardMixin, unittest.TestCase):
         m3 = SrRuleEngine.Evaluate(4000, 5600, categories=["全彩"], check_availability=False)
         self.assertFalse(m3.should_sr)
 
+        # Look default max_input_dim=4000 (<=4000 converts, >4000 skips); download default is unlimited (0)
+        self.assertEqual(SrRuleEngine.DefaultConfig("look").max_input_dim, 4000)
+        self.assertEqual(SrRuleEngine.DefaultConfig("download").max_input_dim, 0)
+        self.assertTrue(SrRuleEngine.Evaluate(2000, 4000, categories=["全彩"], check_availability=False).should_sr)
+        self.assertFalse(SrRuleEngine.Evaluate(2000, 4001, categories=["全彩"], check_availability=False).should_sr)
+        self.assertTrue(SrRuleEngine.Evaluate(2000, 4001, categories=["全彩"], scene="download", check_availability=False).should_sr)
+
         # Download independent rules
         self.assertEqual(SrRuleEngine.Evaluate(1200, 1800, categories=["Cosplay"], scene="download", check_availability=False).model_name, DEFAULT_DOWN_COSPLAY_MODEL)
         self.assertEqual(SrRuleEngine.Evaluate(1200, 1800, categories=["全彩"], scene="download", check_availability=False).model_name, DEFAULT_DOWN_COLOR_MODEL_2X)
@@ -228,8 +255,9 @@ class SrRulesTests(SettingsGuardMixin, unittest.TestCase):
 
         # Strip protection & output safety guard
         self.assertFalse(SrRuleEngine.Evaluate(800, 12000, categories=["全彩"], check_availability=False).should_sr)
+        self.assertFalse(SrRuleEngine.Evaluate(800, 12000, categories=["全彩"], scene="download", check_availability=False).should_sr)
         self.assertEqual(SrRuleEngine.Evaluate(700, 2400, categories=["全彩"], check_availability=False).scale, 2.0)
-        self.assertEqual(SrRuleEngine.Evaluate(3000, 4200, categories=[], check_availability=False).scale, 1.5)
+        self.assertEqual(SrRuleEngine.Evaluate(3000, 4200, categories=[], scene="download", check_availability=False).scale, 1.5)
 
         # Custom 4x override, skip action, and missing-weight fallback
         cfg = SrRuleConfig(
@@ -250,6 +278,7 @@ class SrRulesTests(SettingsGuardMixin, unittest.TestCase):
 
     def test_qsettings_ini_roundtrip_toolutil_routing_and_db_migration(self):
         cfg = SrRuleEngine.DefaultConfig()
+        cfg.max_input_dim = 4500
         cfg.tag_rules.insert(0, SrTagRule(name="画集", tags=["CG,合集"], action="skip"))
         with tempfile.TemporaryDirectory() as tmp:
             ini = os.path.join(tmp, "config.ini")
@@ -258,7 +287,7 @@ class SrRulesTests(SettingsGuardMixin, unittest.TestCase):
             qs1.sync()
             raw = SettingValue.GetSettingV(QSettings(ini, QSettings.IniFormat).value("Waifu2xSetting/LookSrRules", ""), "")
             restored = SrRuleEngine.Deserialize(raw)
-            self.assertEqual((restored.tag_rules[0].name, restored.tag_rules[0].action), ("画集", "skip"))
+            self.assertEqual((restored.max_input_dim, restored.tag_rules[0].name, restored.tag_rules[0].action), (4500, "画集", "skip"))
 
             # DownloadDb schema migration for categories & tags
             db_path = os.path.join(tmp, "download.db")
@@ -283,9 +312,8 @@ class SrRulesTests(SettingsGuardMixin, unittest.TestCase):
         with patch.object(config, "CanWaifu2x", True), \
              patch("tools.sr_models.SrModelManager.ValidateModelForRun", return_value=(129, "")), \
              patch("tools.sr_models.SrModelManager.ResolveModelIndex", return_value=129):
-            Setting.LookUseSrRules.SetValue(1)
-            Setting.DownloadUseSrRules.SetValue(1)
             self.assertEqual(ToolUtil.GetLookScaleModel(["全彩"], 800, 1200, "jpg").get("scale"), 4.0)
+            self.assertEqual(ToolUtil.GetLookScaleModel(["全彩"], 2000, 4001, "jpg"), {})
             self.assertEqual(ToolUtil.GetLookScaleModel(["全彩"], 4200, 5000, "jpg"), {})
             self.assertTrue(ToolUtil.GetDownloadScaleModel(4200, 5000, "jpg", categories=["全彩"]).get("skip_sr"))
             ov = ToolUtil.GetLookScaleModel(["全彩"], 800, 1200, "jpg", manualOverride={"model_name": DEFAULT_FALLBACK_MODEL, "scale": 2.5})
@@ -298,27 +326,35 @@ class SrRulesTests(SettingsGuardMixin, unittest.TestCase):
         self.addCleanup(dlg.deleteLater)
         saved = []
         dlg.RulesSaved.connect(saved.append)
-        self.assertEqual((dlg.tierTable.rowCount(), dlg.ruleTable.rowCount()), (2, 3))
+        self.assertEqual((dlg.tierTable.rowCount(), dlg.ruleTable.rowCount(), dlg.maxInputDimSpin.value()), (2, 3, 4000))
         dlg._AddTagRuleRow()
         self.assertEqual(dlg.ruleTable.rowCount(), 4)
         dlg.ruleTable.selectRow(3)
         dlg._DeleteSelectedRuleRow()  # Default fallback row cannot be deleted
         self.assertEqual(dlg.ruleTable.rowCount(), 4)
+        dlg.maxInputDimSpin.setValue(4096)
+        self.assertEqual(dlg.CollectConfig().max_input_dim, 4096)
         dlg._ResetToDefault()
+        self.assertEqual(dlg.maxInputDimSpin.value(), 4000)
         dlg._OnSave()
         self.assertEqual(saved, ["look"])
+
+        dlg_down = SettingSrRuleView(parent, scene="download")
+        self.addCleanup(dlg_down.deleteLater)
+        self.assertEqual(dlg_down.maxInputDimSpin.value(), 0)
 
         sv = SettingView()
         self.addCleanup(sv.deleteLater)
         sv.InitSetting()
-        self.assertTrue(sv.readUseRulesCheck.isChecked() and sv.editDownRulesButton.isEnabled())
-        sv.downUseRulesCheck.click()
-        self.assertFalse(sv.editDownRulesButton.isEnabled())
+        self.assertTrue(sv.editReadRulesButton.isEnabled() and sv.editDownRulesButton.isEnabled())
+        for removed in ("readUseRulesCheck", "downUseRulesCheck", "lookMaxBox", "readModelName", "readScale", "downModelName", "downScale"):
+            self.assertFalse(hasattr(sv, removed))
+        for kept in ("readCheckBox", "downAuto", "coverModelName", "coverScale", "coverMaxBox"):
+            self.assertTrue(hasattr(sv, kept))
 
         frame = QWidget()
         frame.resize(400, 800)
         self.addCleanup(frame.deleteLater)
-        Setting.LookUseSrRules.SetValue(1)
         tool = ReadNewTool(frame)
         self.addCleanup(tool.deleteLater)
         frame.show()
