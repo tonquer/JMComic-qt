@@ -1,6 +1,7 @@
 import base64
 import hashlib
-from typing import Optional, Tuple, Union
+import json
+from typing import Any, Dict, Optional, Tuple, Union
 
 from Cryptodome.Cipher import AES
 from Cryptodome.Util.Padding import unpad
@@ -9,6 +10,15 @@ from Cryptodome.Util.Padding import unpad
 class JmCryptoTool:
     APP_TOKEN_SECRET_2 = "18comicAPPContent"
     APP_DATA_SECRET = "185Hcomic3PAPP7R"
+    API_DOMAIN_SERVER_SECRET = "diosfjckwpqpdfjkvnqQjsik"
+    BACKUP_HOST_CODE = (
+        "X+bnzYIcwF6C7Rd3T7njPM0aeKgOoB+o/+lwS/klMzdv/yrVPk0UikahXv/MGxHqaSCwOCfGQjX0QpMp"
+        "Sxvr4+vsg/4ohUY8jspsJ7gSoQU5ANBMM99J2WtKxGgIBLq9PjCaS/34KK9HSiLJdaXz40oGSEHkBl8L"
+        "0tTfPRC+dmPlp2CJ/97anZkSqForX+hTFgVoS0BZl/gXUQdF2njjAjgJwg13qbTJd3QB0CExaztlrC1Z"
+        "1QGhXNjxM0Zk5v8i8JoPtTe7LWW55r96oLJrDOG60uspZxlV+Jp3FOdRXFH++Mann1Vo88iv9kbTa1f1"
+        "FkaUCEgPpxNKmnCpnNUhNgCZExIlg7RcQQ6Ru+ys1D4+GAhA3Z1gUDMsYIit/bD8H30ZoBip59iW0Nx4"
+        "haPYM5Pb9GyYRAkIJfQRP46w1JQXMPir0MCxMnvFahb0xzOULRx+WBrOe/oMKD1Dsohhxw=="
+    )
 
     APP_VERSION_DEFAULT = "2.1.17"
     APP_DATA_SECRET_FALLBACKS = (APP_DATA_SECRET, APP_TOKEN_SECRET_2)
@@ -74,6 +84,26 @@ class JmCryptoTool:
                     first_err = es
         assert first_err is not None
         raise first_err
+
+    @classmethod
+    def decode_host_config(cls, data: Union[str, bytes]) -> Dict[str, Any]:
+        if isinstance(data, bytes):
+            cleaned: Union[str, bytes] = data.strip()
+        elif isinstance(data, str):
+            cleaned = data.strip()
+        else:
+            raise TypeError("host config data must be str or bytes")
+        if not cleaned:
+            raise ValueError("empty host config data")
+        raw = cls.decode_resp_data(cleaned, "", cls.API_DOMAIN_SERVER_SECRET)
+        parsed = json.loads(raw)
+        if not isinstance(parsed, dict):
+            raise ValueError("host config payload must be a JSON object")
+        return parsed
+
+    @classmethod
+    def get_backup_host_config(cls) -> Dict[str, Any]:
+        return cls.decode_host_config(cls.BACKUP_HOST_CODE)
 
     @classmethod
     def get_segmentation_num(

@@ -1,3 +1,5 @@
+import urllib.parse
+
 from config.setting import Setting
 from tools.log import Log
 from tools.singleton import Singleton
@@ -5,8 +7,8 @@ from tools.singleton import Singleton
 
 class GlobalItem(object):
     def __init__(self, default):
-        self.value = default
-        self.def_value = default
+        self.value = list(default) if isinstance(default, list) else default
+        self.def_value = list(default) if isinstance(default, list) else default
 
     def is_same(self):
         return self.value == self.def_value
@@ -14,8 +16,11 @@ class GlobalItem(object):
     def set_value(self, value):
         if isinstance(self.def_value, int):
             self.value = int(value)
-        elif isinstance(self.def_value, list) and isinstance(value, str):
-            self.value = value.split(",")
+        elif isinstance(self.def_value, list):
+            if isinstance(value, str):
+                self.value = [v.strip() for v in value.split(",") if v.strip()] if value.strip() else []
+            else:
+                self.value = list(value)
         else:
             self.value = value
 
@@ -67,6 +72,11 @@ class GlobalConfig:
     ProxyImgUrl = GlobalItem("https://cdn-msp.jmapiproxy3.cc")
     HeaderVer = GlobalItem("2.1.17")
     JMServerUrl = GlobalItem("https://rup4a04-c02.tos-cn-hongkong.bytepluses.com/newsvr-2025.txt")
+    JMServerUrlList = GlobalItem([
+        "https://rup4a04-c02.tos-cn-hongkong.bytepluses.com/newsvr-2025.txt",
+        "https://rup4a04-c01.tos-ap-southeast-1.bytepluses.com/newsvr-2025.txt",
+        "https://rup4a04-c03.tos-cn-beijing.bytepluses.com.cn/newsvr-2025.txt",
+    ])
 
     # 非CF域名
     # NoHttp3Url = GlobalItem([
@@ -165,9 +175,88 @@ class GlobalConfig:
             return GlobalConfig.CdnApiUrl.value
         elif GlobalConfig.IsProxyUrlIndex(index):
             return GlobalConfig.ProxyApiUrl.value
-        elif index >= 7:
-            return GlobalConfig.Url2List.value[0]
-        return GlobalConfig.Url2List.value[index-1]
+        urls = GlobalConfig.Url2List.value
+        if not urls:
+            return GlobalConfig.CdnApiUrl.value
+        if index < 1 or index > len(urls):
+            return urls[0]
+        return urls[index - 1]
+
+    @staticmethod
+    def GetJmServerUrls():
+        urls = []
+        candidates = [GlobalConfig.JMServerUrl.value]
+        if isinstance(GlobalConfig.JMServerUrlList.value, list):
+            candidates.extend(GlobalConfig.JMServerUrlList.value)
+        for u in candidates:
+            u = str(u).strip() if u else ""
+            if u and u not in urls:
+                urls.append(u)
+        if not urls:
+            urls = GlobalConfig.JMServerUrlList.def_value[:]
+        return urls
+
+    @staticmethod
+    def NormalizeApiUrl(url):
+        if not url:
+            return ""
+        text = str(url).strip().rstrip("/")
+        if not text:
+            return ""
+        if "://" not in text:
+            text = "https://" + text.lstrip("/")
+        parsed = urllib.parse.urlsplit(text)
+        if not parsed.netloc:
+            return ""
+        scheme = (parsed.scheme or "https").lower()
+        return f"{scheme}://{parsed.netloc.lower()}"
+
+    @staticmethod
+    def ExtractHostDiscoveryUrls(data):
+        if not isinstance(data, dict):
+            return []
+        rawHosts = []
+        serverList = data.get("Server")
+        if isinstance(serverList, list) and serverList:
+            rawHosts.extend(serverList)
+        else:
+            jm3List = data.get("jm3_Server")
+            if isinstance(jm3List, list) and jm3List:
+                for entry in jm3List:
+                    if isinstance(entry, (list, tuple)) and entry:
+                        rawHosts.append(entry[0])
+                    elif isinstance(entry, str):
+                        rawHosts.append(entry)
+            else:
+                settingList = data.get("Setting")
+                if isinstance(settingList, list) and settingList:
+                    rawHosts.extend(settingList)
+
+        urls = []
+        for item in rawHosts:
+            normalized = GlobalConfig.NormalizeApiUrl(item)
+            if normalized and normalized not in urls:
+                urls.append(normalized)
+        return urls
+
+    @staticmethod
+    def ApplyApiDomains(newUrls):
+        normalized = []
+        for url in newUrls or []:
+            u = GlobalConfig.NormalizeApiUrl(url)
+            if u and u not in normalized:
+                normalized.append(u)
+        if not normalized:
+            return False
+        GlobalConfig.Url2List.set_value(normalized)
+        curCdn = GlobalConfig.NormalizeApiUrl(GlobalConfig.CdnApiUrl.value)
+        if curCdn not in normalized:
+            GlobalConfig.CdnApiUrl.set_value(normalized[0])
+        curProxy = GlobalConfig.NormalizeApiUrl(GlobalConfig.ProxyApiUrl.value)
+        if curProxy not in normalized:
+            GlobalConfig.ProxyApiUrl.set_value(normalized[0])
+        GlobalConfig.SaveSetting()
+        return True
 
     @staticmethod
     def GetImgUrl():

@@ -129,7 +129,9 @@ class LoginProxyNewWidget(object):
         self.owner.dohLine.editingFinished.connect(self.CheckDohReq)
 
         # self.flowLayout = FlowLayout(self.owner.ipWidget)
+        self._isUpdatingDomain = False
         self.owner.testSpeedButton.clicked.connect(self.SpeedTest)
+        self.owner.updateDomainButton.clicked.connect(self.UpdateDomains)
         self.owner.testIpButton.clicked.connect(self.StartTestIp)
         self.allItems = {}
         self.maxSpeedIpCnt = 0
@@ -166,6 +168,7 @@ class LoginProxyNewWidget(object):
 
     def SetEnabled(self, enabled):
         self.owner.testSpeedButton.setEnabled(enabled)
+        self.owner.updateDomainButton.setEnabled(enabled and not self._isUpdatingDomain)
         # self.dohBox.setEnabled(enabled)
         # self.dohEdit.setEnabled(enabled)
         self.owner.proxy_0.setEnabled(enabled)
@@ -381,6 +384,12 @@ class LoginProxyNewWidget(object):
             imgBtn = getattr(self.owner, f"radio_img_{i}", None)
             if imgBtn:
                 self.imgRouteBaseText[i] = imgBtn.text()
+        if hasattr(self.owner, "updateDomainButton"):
+            btnText = Str.GetStr(
+                Str.DomainUpdating if getattr(self, "_isUpdatingDomain", False) else Str.UpdateDomain
+            )
+            if btnText:
+                self.owner.updateDomainButton.setText(btnText)
         self.UpdateRouteDohText()
 
     @staticmethod
@@ -562,6 +571,110 @@ class LoginProxyNewWidget(object):
 
     def OpenUrl(self):
         QtOwner().owner.helpView.OpenProxyUrl()
+
+    @staticmethod
+    def _FormatDomainHost(url):
+        host = ToolUtil.GetUrlHost(url)
+        return host if host else str(url)
+
+    @classmethod
+    def BuildDomainDiffText(cls, oldDomains, newDomains, isBackup=False, errorSt=None):
+        lines = []
+        if isBackup:
+            errText = Str.GetStr(errorSt) if errorSt else Str.GetStr(Str.NetError)
+            lines.append(Str.GetStr(Str.DomainBackupHeader).format(errText))
+        else:
+            lines.append(Str.GetStr(Str.DomainChangeHeader))
+        lines.append("")
+
+        maxLen = max(len(oldDomains), len(newDomains))
+        unchangedTag = Str.GetStr(Str.DomainUnchanged)
+        noneTag = Str.GetStr(Str.DomainNone)
+        removedTag = Str.GetStr(Str.DomainRemoved)
+        for idx in range(maxLen):
+            oldHost = cls._FormatDomainHost(oldDomains[idx]) if idx < len(oldDomains) else ""
+            newHost = cls._FormatDomainHost(newDomains[idx]) if idx < len(newDomains) else ""
+            routeLabel = Str.GetStr(Str.Route).format(idx + 1)
+            if oldHost == newHost:
+                lines.append(f"{routeLabel}：{newHost}（{unchangedTag}）")
+            elif not oldHost:
+                lines.append(f"{routeLabel}：{noneTag} → {newHost}")
+            elif not newHost:
+                lines.append(f"{routeLabel}：{oldHost} → {removedTag}")
+            else:
+                lines.append(f"{routeLabel}：{oldHost} → {newHost}")
+
+        lines.append("")
+        lines.append(Str.GetStr(Str.DomainChangeConfirm))
+        return "\n".join(lines)
+
+    def UpdateDomains(self):
+        if self._isUpdatingDomain:
+            return
+        self._isUpdatingDomain = True
+        self.owner.updateDomainButton.setEnabled(False)
+        self.owner.updateDomainButton.setText(Str.GetStr(Str.DomainUpdating))
+        self.owner.AddHttpTask(req.GetJmServerReq(), self.UpdateDomainsBack)
+
+    def UpdateDomainsBack(self, raw):
+        self._isUpdatingDomain = False
+        self.owner.updateDomainButton.setEnabled(self.owner.testSpeedButton.isEnabled())
+        self.owner.updateDomainButton.setText(Str.GetStr(Str.UpdateDomain))
+        try:
+            st = raw.get("st")
+            rawDomains = raw.get("domains") or []
+            isBackup = bool(raw.get("isBackup", False))
+            errorSt = raw.get("errorSt")
+            if st != Str.Ok or not rawDomains:
+                errText = Str.GetStr(st) or str(st)
+                QtOwner().ShowError(Str.GetStr(Str.DomainUpdateFail).format(errText))
+                return
+
+            oldDomains = [
+                u for u in (GlobalConfig.NormalizeApiUrl(x) for x in GlobalConfig.Url2List.value) if u
+            ]
+            newDomains = []
+            for x in rawDomains:
+                u = GlobalConfig.NormalizeApiUrl(x)
+                if u and u not in newDomains:
+                    newDomains.append(u)
+
+            if not newDomains:
+                QtOwner().ShowError(Str.GetStr(Str.DomainUpdateFail).format(Str.GetStr(Str.ParseError)))
+                return
+
+            if oldDomains == newDomains:
+                if isBackup:
+                    QtOwner().ShowMsg(Str.GetStr(Str.DomainNoUpdateBackup))
+                else:
+                    QtOwner().ShowMsg(Str.GetStr(Str.DomainNoUpdate))
+                return
+
+            from component.dialog.bika_message_dialog import BikaMessageDialog
+            diffText = self.BuildDomainDiffText(oldDomains, newDomains, isBackup=isBackup, errorSt=errorSt)
+            ok = BikaMessageDialog.Confirm(
+                self.owner,
+                Str.GetStr(Str.DomainUpdateTitle),
+                diffText,
+                confirmText=Str.GetStr(Str.Confirm),
+                cancelText=Str.GetStr(Str.Cancel),
+            )
+            if not ok:
+                return
+
+            GlobalConfig.ApplyApiDomains(newDomains)
+            for i in range(1, min(5, self.maxNum)):
+                label = getattr(self.owner, f"label_api_{i}", None)
+                if label:
+                    label.setText("")
+                self.lastResult.pop(f"label_api_{i}", None)
+            self.UpdateRouteDohText()
+            if Setting.EnableDoh.value:
+                self.InitDohDns(force=True, dohAddress=self.owner.dohLine.text().strip())
+            QtOwner().ShowMsg(Str.GetStr(Str.DomainUpdateSuc))
+        except Exception as es:
+            Log.Error(es)
+            QtOwner().ShowError(Str.GetStr(Str.DomainUpdateFail).format(str(es)))
 
     def StartTestIp(self):
         self.owner.testIpButton.setEnabled(False)

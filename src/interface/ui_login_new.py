@@ -695,13 +695,18 @@ class Ui_LoginNew(object):
 
         self.horizontalLayout_25 = QHBoxLayout()
         self.horizontalLayout_25.setObjectName(u"horizontalLayout_25")
-
-        self.verticalLayout_10.addLayout(self.horizontalLayout_25)
-
         self.testSpeedButton = QPushButton(self.scrollAreaWidgetContents_3)
         self.testSpeedButton.setObjectName(u"testSpeedButton")
 
-        self.verticalLayout_10.addWidget(self.testSpeedButton)
+        self.horizontalLayout_25.addWidget(self.testSpeedButton)
+
+        self.updateDomainButton = QPushButton(self.scrollAreaWidgetContents_3)
+        self.updateDomainButton.setObjectName(u"updateDomainButton")
+
+        self.horizontalLayout_25.addWidget(self.updateDomainButton)
+
+
+        self.verticalLayout_10.addLayout(self.horizontalLayout_25)
 
         self.line_7 = QFrame(self.scrollAreaWidgetContents_3)
         self.line_7.setObjectName(u"line_7")
@@ -1037,7 +1042,8 @@ class Ui_LoginNew(object):
         QWidget.setTabOrder(self.dohIpv6Box, self.resetEdit)
         QWidget.setTabOrder(self.resetEdit, self.resetButton)
         QWidget.setTabOrder(self.resetButton, self.testSpeedButton)
-        QWidget.setTabOrder(self.testSpeedButton, self.sendEdit)
+        QWidget.setTabOrder(self.testSpeedButton, self.updateDomainButton)
+        QWidget.setTabOrder(self.updateDomainButton, self.sendEdit)
         QWidget.setTabOrder(self.sendEdit, self.sendButton)
         QWidget.setTabOrder(self.sendButton, self.commandLinkButton_3)
         QWidget.setTabOrder(self.commandLinkButton_3, self.proxy_0)
@@ -1154,6 +1160,7 @@ class Ui_LoginNew(object):
         self.label_17.setText(QCoreApplication.translate("LoginNew", u"DOH\u5730\u5740\uff1a", None))
         self.dohTool.setText("")
         self.testSpeedButton.setText(QCoreApplication.translate("LoginNew", u"\u6d4b\u901f", None))
+        self.updateDomainButton.setText(QCoreApplication.translate("LoginNew", u"\u66f4\u65b0\u57df\u540d", None))
         self.label_20.setText(QCoreApplication.translate("LoginNew", u"\u5ef6\u8fdf", None))
         self.label_19.setText(QCoreApplication.translate("LoginNew", u"\u901f\u5ea6", None))
         self.radioButton_3.setText(QCoreApplication.translate("LoginNew", u"\u5206\u6d413", None))

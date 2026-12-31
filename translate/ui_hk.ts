@@ -1903,114 +1903,119 @@
         <translation>DoH位址：</translation>
     </message>
     <message>
-        <location filename="../ui/ui_login_new.ui" line="1074"/>
+        <location filename="../ui/ui_login_new.ui" line="1073"/>
         <source>测速</source>
         <translation>測速</translation>
     </message>
     <message>
-        <location filename="../ui/ui_login_new.ui" line="1090"/>
+        <location filename="../ui/ui_login_new.ui" line="1080"/>
+        <source>更新域名</source>
+        <translation>更新域名</translation>
+    </message>
+    <message>
+        <location filename="../ui/ui_login_new.ui" line="1098"/>
         <source>延迟</source>
         <translation>延遲</translation>
     </message>
     <message>
-        <location filename="../ui/ui_login_new.ui" line="1100"/>
-        <location filename="../ui/ui_login_new.ui" line="1489"/>
+        <location filename="../ui/ui_login_new.ui" line="1108"/>
+        <location filename="../ui/ui_login_new.ui" line="1497"/>
         <source>速度</source>
         <translation>速度</translation>
     </message>
     <message>
-        <location filename="../ui/ui_login_new.ui" line="1110"/>
-        <location filename="../ui/ui_login_new.ui" line="1271"/>
+        <location filename="../ui/ui_login_new.ui" line="1118"/>
+        <location filename="../ui/ui_login_new.ui" line="1279"/>
         <source>分流3</source>
         <translation>分流3</translation>
     </message>
     <message>
-        <location filename="../ui/ui_login_new.ui" line="1137"/>
-        <location filename="../ui/ui_login_new.ui" line="1170"/>
+        <location filename="../ui/ui_login_new.ui" line="1145"/>
+        <location filename="../ui/ui_login_new.ui" line="1178"/>
         <source>分流4</source>
         <translation>分流4</translation>
     </message>
     <message>
-        <location filename="../ui/ui_login_new.ui" line="1147"/>
-        <location filename="../ui/ui_login_new.ui" line="1180"/>
+        <location filename="../ui/ui_login_new.ui" line="1155"/>
+        <location filename="../ui/ui_login_new.ui" line="1188"/>
         <source>US反代分流</source>
         <translation>US反代分流</translation>
     </message>
     <message>
-        <location filename="../ui/ui_login_new.ui" line="1157"/>
-        <location filename="../ui/ui_login_new.ui" line="1213"/>
+        <location filename="../ui/ui_login_new.ui" line="1165"/>
+        <location filename="../ui/ui_login_new.ui" line="1221"/>
         <source>分流2</source>
         <translation>分流2</translation>
     </message>
     <message>
-        <location filename="../ui/ui_login_new.ui" line="1190"/>
-        <location filename="../ui/ui_login_new.ui" line="1251"/>
+        <location filename="../ui/ui_login_new.ui" line="1198"/>
+        <location filename="../ui/ui_login_new.ui" line="1259"/>
         <source>分流1</source>
         <translation>分流1</translation>
     </message>
     <message>
-        <location filename="../ui/ui_login_new.ui" line="1203"/>
+        <location filename="../ui/ui_login_new.ui" line="1211"/>
         <source>Api分流</source>
         <translation>API分流</translation>
     </message>
     <message>
-        <location filename="../ui/ui_login_new.ui" line="1281"/>
+        <location filename="../ui/ui_login_new.ui" line="1289"/>
         <source>图片分流</source>
         <translation>圖片分流</translation>
     </message>
     <message>
-        <location filename="../ui/ui_login_new.ui" line="1337"/>
-        <location filename="../ui/ui_login_new.ui" line="1347"/>
+        <location filename="../ui/ui_login_new.ui" line="1345"/>
+        <location filename="../ui/ui_login_new.ui" line="1355"/>
         <source>IP分流</source>
         <translation>IP分流</translation>
     </message>
     <message>
-        <location filename="../ui/ui_login_new.ui" line="1359"/>
+        <location filename="../ui/ui_login_new.ui" line="1367"/>
         <source>测试IP分流</source>
         <translation>測試IP分流</translation>
     </message>
     <message>
-        <location filename="../ui/ui_login_new.ui" line="1375"/>
+        <location filename="../ui/ui_login_new.ui" line="1383"/>
         <source>*使用代理时IP分流不生效，推荐开启ECH功能，最多可选择2个IP</source>
         <translation>*使用代理時IP分流不會生效，建議開啟ECH功能，最多可選擇2個IP</translation>
     </message>
     <message>
-        <location filename="../ui/ui_login_new.ui" line="1392"/>
+        <location filename="../ui/ui_login_new.ui" line="1400"/>
         <source>自定义获取ProxyIP地区：</source>
         <translation>自訂取得ProxyIP地區：</translation>
     </message>
     <message>
-        <location filename="../ui/ui_login_new.ui" line="1439"/>
+        <location filename="../ui/ui_login_new.ui" line="1447"/>
         <source>自定义IP列表（逗号分割）：</source>
         <translation>自訂IP清單（逗號分隔）：</translation>
     </message>
     <message>
-        <location filename="../ui/ui_login_new.ui" line="1469"/>
+        <location filename="../ui/ui_login_new.ui" line="1477"/>
         <source>名称</source>
         <translation>名稱</translation>
     </message>
     <message>
-        <location filename="../ui/ui_login_new.ui" line="1474"/>
+        <location filename="../ui/ui_login_new.ui" line="1482"/>
         <source>IP</source>
         <translation>IP</translation>
     </message>
     <message>
-        <location filename="../ui/ui_login_new.ui" line="1479"/>
+        <location filename="../ui/ui_login_new.ui" line="1487"/>
         <source>地区</source>
         <translation>地區</translation>
     </message>
     <message>
-        <location filename="../ui/ui_login_new.ui" line="1484"/>
+        <location filename="../ui/ui_login_new.ui" line="1492"/>
         <source>ISP</source>
         <translation>ISP</translation>
     </message>
     <message>
-        <location filename="../ui/ui_login_new.ui" line="1499"/>
+        <location filename="../ui/ui_login_new.ui" line="1507"/>
         <source>分流设置请看说明获取</source>
         <translation>分流設定請參閱說明</translation>
     </message>
     <message>
-        <location filename="../ui/ui_login_new.ui" line="1506"/>
+        <location filename="../ui/ui_login_new.ui" line="1514"/>
         <source>说明</source>
         <translation>說明</translation>
     </message>

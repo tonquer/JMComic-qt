@@ -402,6 +402,20 @@ class Str:
     SerTrackUnfollow = 288      # 取消追更
     SerTrackRecentUpdate = 289  # 近期更新
     JumpPage = 290              # 跳转
+    Confirm = 291               # 确定
+    UpdateDomain = 292          # 更新域名
+    DomainUpdating = 293        # 更新中...
+    DomainUpdateTitle = 294     # 域名变更确认
+    DomainNoUpdate = 295        # 当前域名已是最新，没有更新
+    DomainNoUpdateBackup = 296  # 在线节点获取失败，兜底域名与当前一致，没有更新
+    DomainUpdateSuc = 297       # 域名更新成功
+    DomainUpdateFail = 298      # 获取域名失败：{}
+    DomainChangeHeader = 299    # 检测到以下分流域名变更：
+    DomainBackupHeader = 300    # 在线节点获取失败（{}），以下为内置兜底域名变更：
+    DomainChangeConfirm = 301   # 是否确认更新并保存？
+    DomainUnchanged = 302       # 无变化
+    DomainNone = 303            # 无
+    DomainRemoved = 304         # 已移除
 
     @classmethod
     def Reload(cls):
@@ -790,6 +804,20 @@ class Str:
         cls.strDict[cls.SerTrackUnfollow] = QCoreApplication.translate("cls.obj", "取消追更", None)
         cls.strDict[cls.SerTrackRecentUpdate] = QCoreApplication.translate("cls.obj", "近期更新", None)
         cls.strDict[cls.JumpPage] = QCoreApplication.translate("cls.obj", "跳转", None)
+        cls.strDict[cls.Confirm] = QCoreApplication.translate("cls.obj", "确定", None)
+        cls.strDict[cls.UpdateDomain] = QCoreApplication.translate("cls.obj", "更新域名", None)
+        cls.strDict[cls.DomainUpdating] = QCoreApplication.translate("cls.obj", "更新中...", None)
+        cls.strDict[cls.DomainUpdateTitle] = QCoreApplication.translate("cls.obj", "域名变更确认", None)
+        cls.strDict[cls.DomainNoUpdate] = QCoreApplication.translate("cls.obj", "当前域名已是最新，没有更新", None)
+        cls.strDict[cls.DomainNoUpdateBackup] = QCoreApplication.translate("cls.obj", "在线节点获取失败，兜底域名与当前一致，没有更新", None)
+        cls.strDict[cls.DomainUpdateSuc] = QCoreApplication.translate("cls.obj", "域名更新成功", None)
+        cls.strDict[cls.DomainUpdateFail] = QCoreApplication.translate("cls.obj", "获取域名失败：{}", None)
+        cls.strDict[cls.DomainChangeHeader] = QCoreApplication.translate("cls.obj", "检测到以下分流域名变更：", None)
+        cls.strDict[cls.DomainBackupHeader] = QCoreApplication.translate("cls.obj", "在线节点获取失败（{}），以下为内置兜底域名变更：", None)
+        cls.strDict[cls.DomainChangeConfirm] = QCoreApplication.translate("cls.obj", "是否确认更新并保存？", None)
+        cls.strDict[cls.DomainUnchanged] = QCoreApplication.translate("cls.obj", "无变化", None)
+        cls.strDict[cls.DomainNone] = QCoreApplication.translate("cls.obj", "无", None)
+        cls.strDict[cls.DomainRemoved] = QCoreApplication.translate("cls.obj", "已移除", None)
 
 
     @classmethod

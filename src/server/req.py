@@ -1430,3 +1430,26 @@ class GetBestCfIpReq(ServerReq):
         realUrl = ToolUtil.GetUrlHost(url)
         self.resetUrl = [url.replace(realUrl, "parse2.jpacg.cc"), url.replace(realUrl, "parse3.jpacg.cc")]
         self.resetCnt = len(self.resetUrl)
+
+
+class GetJmServerReq(ServerReq):
+    def __init__(self, urls=None, allowBackup=True):
+        urlList = list(urls) if urls else GlobalConfig.GetJmServerUrls()
+        urlList = [str(u).strip() for u in urlList if str(u).strip()]
+        if not urlList:
+            urlList = GlobalConfig.JMServerUrlList.def_value[:]
+        url = urlList[0]
+        method = "GET"
+        super(self.__class__, self).__init__(url, {}, method)
+        self.isParseRes = False
+        self.allowBackup = bool(allowBackup)
+        self.resetUrl = urlList[1:]
+        self.resetCnt = len(self.resetUrl)
+        self.timeout = 8
+        self.headers = {
+            "cache-control": "no-cache",
+            "expires": "0",
+            "pragma": "no-cache",
+        }
+        self.cookies = {}
+        self.SetCurlOpt(False, False, "", [])

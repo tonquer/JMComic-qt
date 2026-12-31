@@ -326,6 +326,90 @@ class InlineCommentAndAuthorUpdateTests(SettingsGuardMixin, unittest.TestCase):
         self.addCleanup(fv.deleteLater)
         self.assertEqual(fv.tabWidget.count(), 3)
 
+    def test_proxy_update_domains_no_change_and_confirm_cancel(self):
+        from config.global_config import GlobalConfig
+        from component.dialog.bika_message_dialog import BikaMessageDialog
+        from tools.str import Str
+
+        lv = LoginNewView()
+        self.addCleanup(lv.deleteLater)
+        self.addCleanup(lv.close)
+        pw = lv.proxyWidget
+
+        old_urls = GlobalConfig.Url2List.value[:]
+        old_cdn = GlobalConfig.CdnApiUrl.value
+        old_proxy = GlobalConfig.ProxyApiUrl.value
+        old_enable_doh = Setting.EnableDoh.value
+        def restore_cfg():
+            GlobalConfig.Url2List.set_value(old_urls)
+            GlobalConfig.CdnApiUrl.set_value(old_cdn)
+            GlobalConfig.ProxyApiUrl.set_value(old_proxy)
+            Setting.EnableDoh._value = old_enable_doh
+        self.addCleanup(restore_cfg)
+
+        self.assertTrue(hasattr(lv, "updateDomainButton"))
+        self.assertEqual(lv.updateDomainButton.text(), Str.GetStr(Str.UpdateDomain))
+
+        # Clicking button dispatches GetJmServerReq and disables button while in-flight
+        dispatched = []
+        with patch.object(lv, "AddHttpTask", side_effect=lambda rq, cb=None, backParam="": dispatched.append((rq, cb))):
+            pw.UpdateDomains()
+            pw.UpdateDomains()  # duplicate click ignored while in-flight
+        self.assertEqual(len(dispatched), 1)
+        self.assertIsInstance(dispatched[0][0], req.GetJmServerReq)
+        self.assertFalse(lv.updateDomainButton.isEnabled())
+
+        # 1) Unchanged domains -> toast no-update, no dialog
+        msgs = []
+        with patch.object(QtOwner(), "ShowMsg", side_effect=msgs.append), \
+                patch.object(BikaMessageDialog, "Confirm") as mock_confirm:
+            pw.UpdateDomainsBack({"st": Status.Ok, "domains": old_urls[:], "isBackup": False})
+        self.assertTrue(lv.updateDomainButton.isEnabled())
+        self.assertEqual(lv.updateDomainButton.text(), Str.GetStr(Str.UpdateDomain))
+        mock_confirm.assert_not_called()
+        self.assertEqual(msgs, [Str.GetStr(Str.DomainNoUpdate)])
+
+        # 2) Changed domains + Cancel -> dialog shown with diff, config untouched
+        new_urls = [
+            "https://www.new1.vip",
+            "https://www.new2.club",
+            "https://www.new3.vip",
+            "https://www.new4.cc",
+        ]
+        confirm_texts = []
+        with patch.object(BikaMessageDialog, "Confirm", side_effect=lambda p, title, text, **kw: (confirm_texts.append(text), False)[1]) as mock_confirm, \
+                patch.object(GlobalConfig, "SaveSetting") as mock_save:
+            pw.UpdateDomainsBack({"st": Status.Ok, "domains": new_urls, "isBackup": False})
+        mock_confirm.assert_called_once()
+        self.assertIn("www.new1.vip", confirm_texts[0])
+        self.assertIn("→", confirm_texts[0])
+        mock_save.assert_not_called()
+        self.assertEqual(GlobalConfig.Url2List.value, old_urls)
+
+        # 3) Changed domains + Confirm -> updates GlobalConfig, persists, triggers DoH refresh, shows success toast
+        msgs.clear()
+        Setting.EnableDoh._value = 1
+        lv.label_api_1.setText("50ms")
+        with patch.object(BikaMessageDialog, "Confirm", return_value=True), \
+                patch.object(GlobalConfig, "SaveSetting") as mock_save, \
+                patch.object(pw, "InitDohDns") as mock_doh, \
+                patch.object(QtOwner(), "ShowMsg", side_effect=msgs.append):
+            pw.UpdateDomainsBack({"st": Status.Ok, "domains": new_urls, "isBackup": False})
+        self.assertEqual(GlobalConfig.Url2List.value, new_urls)
+        self.assertEqual(GlobalConfig.CdnApiUrl.value, "https://www.new1.vip")
+        self.assertEqual(GlobalConfig.ProxyApiUrl.value, "https://www.new1.vip")
+        self.assertEqual(lv.label_api_1.text(), "")
+        mock_save.assert_called_once()
+        mock_doh.assert_called_once()
+        self.assertEqual(msgs, [Str.GetStr(Str.DomainUpdateSuc)])
+
+        # 4) Failure shows error toast
+        errs = []
+        with patch.object(QtOwner(), "ShowError", side_effect=errs.append):
+            pw.UpdateDomainsBack({"st": Status.NetError, "domains": []})
+        self.assertEqual(len(errs), 1)
+        self.assertIn(Str.GetStr(Status.NetError), errs[0])
+
 
 if __name__ == "__main__":
     unittest.main()

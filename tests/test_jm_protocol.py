@@ -462,6 +462,86 @@ class JmApiHandlersTests(unittest.TestCase):
                 survey_handler(make_fake_task(r_sv, {"code": 200, "data": encrypt_jm_payload(payload, r_sv.now)}))
                 self.assertEqual((emitted[-1][1]["st"], emitted[-1][1].get("surveyStatus")), (exp_st, exp_s))
 
+    def test_host_discovery_crypto_polling_and_backup_fallback(self):
+        from config.global_config import GlobalConfig
+
+        # Built-in backup hostCode decrypts to APK v2.1.17 expected hosts
+        backup = JmCryptoTool.get_backup_host_config()
+        self.assertEqual(
+            GlobalConfig.ExtractHostDiscoveryUrls(backup),
+            [
+                "https://www.cdnaspa.vip",
+                "https://www.cdnaspa.club",
+                "https://www.cdnplaystation6.vip",
+                "https://www.cdnplaystation6.cc",
+            ],
+        )
+
+        # Multi-node discovery URLs (c02 -> c01 -> c03) & clean request headers
+        r = req.GetJmServerReq()
+        self.assertEqual(r.url, "https://rup4a04-c02.tos-cn-hongkong.bytepluses.com/newsvr-2025.txt")
+        self.assertEqual(
+            r.resetUrl,
+            [
+                "https://rup4a04-c01.tos-ap-southeast-1.bytepluses.com/newsvr-2025.txt",
+                "https://rup4a04-c03.tos-cn-beijing.bytepluses.com.cn/newsvr-2025.txt",
+            ],
+        )
+        self.assertEqual(r.resetCnt, 2)
+        self.assertNotIn("token", r.headers)
+        self.assertNotIn("authorization", r.headers)
+        self.assertEqual(r.cookies, {})
+
+        handler_fn = Server().handler["GetJmServerReq"]
+        emitted = []
+        with patch.object(TaskBase.taskObj, "taskBack") as mock_sig:
+            mock_sig.emit.side_effect = lambda bp, raw: emitted.append((bp, pickle.loads(raw)))
+
+            # 1) Online 200 encrypted payload succeeds
+            online_payload = {
+                "Server": ["www.new-api-1.cc", "https://www.new-api-2.cc/"],
+                "jm3_Server": [["www.new-api-1.cc", "線路1"], ["www.new-api-2.cc", "線路2"]],
+            }
+            enc = encrypt_jm_payload(online_payload, "", JmCryptoTool.API_DOMAIN_SERVER_SECRET)
+            t_ok = Task(req.GetJmServerReq(), backParam=10)
+            t_ok.res = BaseRes(SimpleNamespace(content=enc.encode("utf-8"), text=enc, status_code=200), False)
+            handler_fn(t_ok)
+            self.assertEqual(emitted[-1][1]["st"], Status.Ok)
+            self.assertEqual(emitted[-1][1]["source"], "online")
+            self.assertFalse(emitted[-1][1]["isBackup"])
+            self.assertEqual(emitted[-1][1]["domains"], ["https://www.new-api-1.cc", "https://www.new-api-2.cc"])
+
+            # 2) HTTP 404 on c02 retries next node (c01) via Server().Send
+            r_retry = req.GetJmServerReq()
+            r_retry.resetCnt -= 1  # simulate first attempt decrement
+            t_404 = Task(r_retry, backParam=11)
+            t_404.res = BaseRes(SimpleNamespace(content=b"not found", text="not found", status_code=404), False)
+            sent_reqs = []
+            with patch.object(Server(), "Send", side_effect=lambda rq, backParam="": sent_reqs.append((rq.url, backParam))):
+                handler_fn(t_404)
+            self.assertEqual(sent_reqs, [("https://rup4a04-c01.tos-ap-southeast-1.bytepluses.com/newsvr-2025.txt", 11)])
+
+            # 3) All nodes exhausted falls back to built-in backup hostCode
+            r_fail = req.GetJmServerReq()
+            r_fail.resetCnt = -1
+            t_fail = Task(r_fail, backParam=12)
+            t_fail.status = Status.TimeOut
+            handler_fn(t_fail)
+            self.assertEqual(emitted[-1][1]["st"], Status.Ok)
+            self.assertEqual(emitted[-1][1]["source"], "backup")
+            self.assertTrue(emitted[-1][1]["isBackup"])
+            self.assertEqual(emitted[-1][1]["errorSt"], Status.TimeOut)
+            self.assertEqual(len(emitted[-1][1]["domains"]), 4)
+
+            # 4) allowBackup=False returns error without backup
+            r_nobak = req.GetJmServerReq(allowBackup=False)
+            r_nobak.resetCnt = -1
+            t_nobak = Task(r_nobak, backParam=13)
+            t_nobak.status = Status.NetError
+            handler_fn(t_nobak)
+            self.assertEqual(emitted[-1][1]["st"], Status.NetError)
+            self.assertFalse(emitted[-1][1]["isBackup"])
+
 
 if __name__ == "__main__":
     unittest.main()

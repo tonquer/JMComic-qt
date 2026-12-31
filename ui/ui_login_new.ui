@@ -1066,14 +1066,22 @@
               </widget>
              </item>
              <item>
-              <layout class="QHBoxLayout" name="horizontalLayout_25"/>
-             </item>
-             <item>
-              <widget class="QPushButton" name="testSpeedButton">
-               <property name="text">
-                <string>测速</string>
-               </property>
-              </widget>
+              <layout class="QHBoxLayout" name="horizontalLayout_25">
+               <item>
+                <widget class="QPushButton" name="testSpeedButton">
+                 <property name="text">
+                  <string>测速</string>
+                 </property>
+                </widget>
+               </item>
+               <item>
+                <widget class="QPushButton" name="updateDomainButton">
+                 <property name="text">
+                  <string>更新域名</string>
+                 </property>
+                </widget>
+               </item>
+              </layout>
              </item>
              <item>
               <widget class="Line" name="line_7">
@@ -1569,6 +1577,7 @@
   <tabstop>resetEdit</tabstop>
   <tabstop>resetButton</tabstop>
   <tabstop>testSpeedButton</tabstop>
+  <tabstop>updateDomainButton</tabstop>
   <tabstop>sendEdit</tabstop>
   <tabstop>sendButton</tabstop>
   <tabstop>commandLinkButton_3</tabstop>

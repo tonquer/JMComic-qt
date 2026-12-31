@@ -16,6 +16,7 @@ from config.setting import Setting
 from task.qt_task import TaskBase
 from server import req
 from task.task_cache import TaskCache
+from tools.jm_crypto import JmCryptoTool
 from tools.jm_parser import JmParser
 from tools.status import Status
 from tools.log import Log
@@ -1535,6 +1536,70 @@ class GetBestCfIpReqHandler(object):
             data["st"] = Status.ParseError
             Log.Error(es)
         finally:
+            if task.backParam:
+                TaskBase.taskObj.taskBack.emit(task.backParam, pickle.dumps(data))
+
+
+@handler(req.GetJmServerReq)
+class GetJmServerHandler(object):
+    def __call__(self, task):
+        data = {
+            "st": task.status,
+            "data": {},
+            "domains": [],
+            "source": "",
+            "url": task.req.url,
+            "isBackup": False,
+        }
+        needRetry = False
+        try:
+            if task.status == Status.Ok:
+                raw = getattr(task.res, "raw", None)
+                statusCode = getattr(raw, "status_code", 0) if raw is not None else 0
+                if raw is not None and statusCode == 200:
+                    content = raw.content if hasattr(raw, "content") else task.res.GetText()
+                    parsed = JmCryptoTool.decode_host_config(content)
+                    domains = GlobalConfig.ExtractHostDiscoveryUrls(parsed)
+                    if domains:
+                        data["st"] = Status.Ok
+                        data["data"] = parsed
+                        data["domains"] = domains
+                        data["source"] = "online"
+                        data["url"] = task.req.url
+                        data["isBackup"] = False
+                    else:
+                        data["st"] = Status.ParseError
+                        needRetry = True
+                else:
+                    data["st"] = Status.Error
+                    needRetry = True
+        except Exception as es:
+            Log.Warn(f"get jm server parse fail, url:{task.req.url}, err:{es}")
+            data["st"] = Status.ParseError
+            needRetry = True
+        finally:
+            if needRetry and task.req.resetCnt >= 0 and task.req.ResetToSwitchNextUrl():
+                task.req.isReset = True
+                Server().Send(task.req, backParam=task.backParam)
+                return
+
+            if data["st"] != Status.Ok and getattr(task.req, "allowBackup", True):
+                try:
+                    backupData = JmCryptoTool.get_backup_host_config()
+                    backupDomains = GlobalConfig.ExtractHostDiscoveryUrls(backupData)
+                    if backupDomains:
+                        data["errorSt"] = data["st"]
+                        data["st"] = Status.Ok
+                        data["data"] = backupData
+                        data["domains"] = backupDomains
+                        data["source"] = "backup"
+                        data["isBackup"] = True
+                        Log.Warn(
+                            f"all jm server discovery urls failed (last st:{data['errorSt']}), fallback to built-in hostCode"
+                        )
+                except Exception as es:
+                    Log.Error(es)
+
             if task.backParam:
                 TaskBase.taskObj.taskBack.emit(task.backParam, pickle.dumps(data))
 
