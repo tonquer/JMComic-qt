@@ -935,63 +935,23 @@ class ToolUtil(object):
         return JmCryptoTool.get_segmentation_num(epsId, scramble_id, pictureName)
 
 
-    @staticmethod
-    def _SegmentWithQt(imgData, num, toFormat=""):
-        from PySide6.QtCore import QBuffer, QIODevice
-        from PySide6.QtGui import QImage, QPainter
-        srcImg = QImage()
-        if not srcImg.loadFromData(imgData):
-            return imgData
-        w, h = srcImg.width(), srcImg.height()
-        if w <= 0 or h <= 0:
-            return imgData
-        desImg = QImage(w, h, srcImg.format())
-        painter = QPainter(desImg)
-        try:
-            rem = h % num
-            copyHeight = h // num
-            blocks = []
-            totalH = 0
-            for i in range(num):
-                endH = copyHeight * (i + 1) + (rem if i == num - 1 else 0)
-                blocks.append((totalH, endH))
-                totalH = endH
-            dstY = 0
-            for start, end in reversed(blocks):
-                coH = end - start
-                painter.drawImage(0, dstY, srcImg, 0, start, w, coH)
-                dstY += coH
-        finally:
-            painter.end()
-        fmt = (toFormat or ToolUtil.GetPictureFormat(imgData) or "jpg").upper()
-        if fmt == "JPG":
-            fmt = "JPEG"
-        buf = QBuffer()
-        buf.open(QIODevice.WriteOnly)
-        if desImg.save(buf, fmt):
-            return bytes(buf.data())
-        return imgData
-
-    # 图片分割合成（使用 sr_vulkan.convertSlices 原生释放 GIL 处理）
+    # 图片分割合成（强制使用 sr_vulkan.convertSlices 原生释放 GIL 处理，禁止回退到 Qt）
     @staticmethod
     def SegmentationPicture(imgData, epsId, scramble_id, bookId):
         num = ToolUtil.GetSegmentationNum(epsId, scramble_id, bookId)
         if num <= 1 or not imgData:
             return imgData
-        try:
-            from tools.image_codec import GetSrModule
-            sr = GetSrModule()
-            if sr is not None and hasattr(sr, "convertSlices"):
-                res = sr.convertSlices(imgData, num)
-                if isinstance(res, dict) and res.get("data"):
-                    return res["data"]
-                err = res.get("error") if isinstance(res, dict) else res
-                Log.Warn(f"sr_vulkan.convertSlices failed, fallback to Qt: {err}")
-        except Exception as es:
-            Log.Warn(f"sr_vulkan.convertSlices exception, fallback to Qt: {es}")
-        return ToolUtil._SegmentWithQt(imgData, num)
+        from tools.image_codec import GetSrModule
+        sr = GetSrModule()
+        if sr is None or not hasattr(sr, "convertSlices"):
+            raise RuntimeError("sr_vulkan.convertSlices is unavailable")
+        res = sr.convertSlices(imgData, num)
+        if isinstance(res, dict) and res.get("data"):
+            return res["data"]
+        err = res.get("error") if isinstance(res, dict) else res
+        raise RuntimeError(f"sr_vulkan.convertSlices failed: {err}")
 
-    # 图片分割合成并写入磁盘
+    # 图片分割合成并写入磁盘（强制使用 sr_vulkan.convertSlices，禁止回退到 Qt）
     @staticmethod
     def SegmentationPictureToDisk(imgData, epsId, scramble_id, bookId, path, toFormat):
         num = ToolUtil.GetSegmentationNum(epsId, scramble_id, bookId)
@@ -1000,17 +960,16 @@ class ToolUtil(object):
             fmt = "jpg"
         data = imgData
         if num > 1 and imgData:
-            try:
-                from tools.image_codec import GetSrModule
-                sr = GetSrModule()
-                if sr is not None and hasattr(sr, "convertSlices"):
-                    res = sr.convertSlices(imgData, num, format=fmt)
-                    if isinstance(res, dict) and res.get("data"):
-                        ToolUtil._AtomicWriteBytes(path, res["data"])
-                        return True
-            except Exception as es:
-                Log.Warn(f"sr_vulkan.convertSlices to disk exception: {es}")
-            data = ToolUtil._SegmentWithQt(imgData, num, toFormat=fmt)
+            from tools.image_codec import GetSrModule
+            sr = GetSrModule()
+            if sr is None or not hasattr(sr, "convertSlices"):
+                raise RuntimeError("sr_vulkan.convertSlices is unavailable")
+            res = sr.convertSlices(imgData, num, format=fmt)
+            if isinstance(res, dict) and res.get("data"):
+                ToolUtil._AtomicWriteBytes(path, res["data"])
+                return True
+            err = res.get("error") if isinstance(res, dict) else res
+            raise RuntimeError(f"sr_vulkan.convertSlices to disk failed: {err}")
         elif fmt:
             converted = ToolUtil.ConvertPicture(imgData, fmt)
             if converted:

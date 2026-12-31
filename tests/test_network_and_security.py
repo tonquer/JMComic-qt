@@ -59,6 +59,16 @@ class SecurityNetworkAndDohTests(SettingsGuardMixin, unittest.TestCase):
     def test_get_ech_config_req_reset_cnt(self):
         self.assertEqual(req.GetEchConfigReq("example.com", ["https://doh1", "https://doh2"]).resetCnt, 1)
 
+    def test_ech_timer_timeout_does_not_refetch_doh(self):
+        from view.user.login_new_view import LoginNewView
+        calls = []
+        fake_self = SimpleNamespace(
+            InitEchConfig=lambda: calls.append("ech"),
+            proxyWidget=SimpleNamespace(InitDohDns=lambda **kw: calls.append(("doh", kw))),
+        )
+        LoginNewView.HourTimeOut(fake_self)
+        self.assertEqual(calls, ["ech"])
+
     def test_session_pool_no_thrash_on_non_api_and_no_toctou_leak(self):
         async def run():
             created = []

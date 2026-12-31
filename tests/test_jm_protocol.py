@@ -97,6 +97,15 @@ class JmCryptoAndSlicesTests(unittest.TestCase):
             self.assertTrue(ToolUtil.SegmentationPictureToDisk(raw, 250000, 220980, "00001", dst, "webp"))
             self.assertGreater(os.path.getsize(dst), 20)
 
+        self.assertFalse(hasattr(ToolUtil, "_SegmentWithQt"))
+        with patch("tools.image_codec.GetSrModule", return_value=None):
+            with self.assertRaises(RuntimeError):
+                ToolUtil.SegmentationPicture(raw, 250000, 220980, "00001")
+            with tempfile.TemporaryDirectory() as tmp:
+                dst = os.path.join(tmp, "out2.webp")
+                with self.assertRaises(RuntimeError):
+                    ToolUtil.SegmentationPictureToDisk(raw, 250000, 220980, "00001", dst, "webp")
+
     def test_no_pil_jmcomic_or_task_multi_remaining_in_src(self):
         pil_hits, jmcomic_hits, multi_hits = [], [], []
         for py in (ROOT / "src").rglob("*.py"):
