@@ -96,7 +96,7 @@ class DownloadView(QtWidgets.QWidget, Ui_Download, DownloadStatus):
         self.lineEdit.textChanged.connect(self._OnSearchTextEdited)
         self.searchText = ""
         self.formatButton.clicked.connect(self.OpenFormatWidget)
-        self.db.LoadDownloadAsync(self, self._OnDownloadsLoaded)
+        self.db.LoadDownloadAsync(self._OnDownloadsLoaded)
 
     def _OnDownloadsLoaded(self, datas):
         if not datas:

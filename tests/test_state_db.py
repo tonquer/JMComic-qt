@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from tests._helpers import ROOT, ensure_qapp
+from config.setting import Setting
 from qt_owner import QtOwner
 from server.state_db import StateDbWorker
 from task.task_local import LocalData
@@ -13,6 +14,7 @@ from tools.book import BookInfo
 from view.download.download_db import DownloadDb
 from view.download.download_item import DownloadEpsItem, DownloadItem
 from view.download.download_status import DownloadStatus
+from view.download.download_view import DownloadView
 from view.history.history_db import HistoryDb
 from view.history.history_view import HistoryView
 from view.nas.nas_db import NasDb
@@ -173,6 +175,26 @@ class StateDbMigrationTests(unittest.TestCase):
         sr_db.AddBatchSrItemAsync(item)
         sr_db.Flush()
         self.assertIn(1, sr_db.LoadBatchSrItem())
+
+    def test_download_view_restores_saved_tasks_on_startup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            saved = DownloadItem()
+            saved.bookId, saved.title, saved.epsIds = "100", "Saved Book", [0]
+            db = DownloadDb(os.path.join(tmp, "download.db"))
+            db.AddDownloadDBAsync(saved)
+            db.Flush()
+            db.Close()
+
+            with patch.object(Setting, "GetStatePath", return_value=tmp), \
+                    patch("view.download.download_view.QtOwner"):
+                view = DownloadView()
+                try:
+                    self._drain()
+                    self.assertEqual(list(view.downloadDict), ["100"])
+                    self.assertEqual(view.tableWidget.rowCount(), 1)
+                finally:
+                    view.db.Close()
+                    view.deleteLater()
 
     def test_no_qtsql_remaining_in_src(self):
         hits = [
