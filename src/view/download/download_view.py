@@ -13,6 +13,7 @@ from config.setting import Setting
 from interface.ui_download import Ui_Download
 from qt_owner import QtOwner
 from task.qt_task import QtTaskBase
+from tools.book import BookMgr
 from tools.langconv import Converter
 from tools.log import Log
 from tools.status import Status

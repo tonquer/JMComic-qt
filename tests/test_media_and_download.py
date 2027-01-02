@@ -28,8 +28,10 @@ from tools.anim_player import CreateAnimPlayer, SrAnimPlayer
 from tools.pdf_util import IsPdfFile, MakePdfFromDir, PdfDocumentReader
 from tools.status import Status
 from tools.str import Str
+from tools.book import BookInfo, BookMgr
 from tools.tool import ToolUtil
 from view.download.download_format_widget import DownloadFormatWidget
+from view.download.download_view import DownloadView
 from view.download.download_item import DownloadEpsItem, DownloadItem
 from view.nas.nas_add_view import NasAddView
 from view.nas.nas_db import NasDb
@@ -436,3 +438,29 @@ class DownloadFormatRuleTests(SettingsGuardMixin, unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DownloadViewBookInfoTests(SettingsGuardMixin, unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = ensure_qapp()
+
+    def setUp(self):
+        super().setUp()
+        self.view = DownloadView()
+        self.addCleanup(self.view.deleteLater)
+        self.addCleanup(self.view.close)
+
+    def test_add_download_keeps_the_book_categories_and_tags(self):
+        book = BookInfo()
+        book.baseInfo.id = 999001
+        book.baseInfo.tagList = ["同人", "短篇"]
+        BookMgr().books["999001"] = book
+        self.addCleanup(BookMgr().books.pop, "999001", None)
+
+        with patch.object(self.view.db, "AddDownloadDBAsync", return_value=None):
+            self.assertTrue(self.view.AddDownload("999001", [1, 2]))
+
+        task = self.view.downloadDict["999001"]
+        self.assertEqual(task.categories, ["同人", "短篇"])
+        self.assertEqual(task.tags, ["同人", "短篇"])
